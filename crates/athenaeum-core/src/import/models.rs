@@ -422,3 +422,25 @@ pub struct ImportEdit {
     #[ts(optional)]
     pub camera: Option<Option<String>>,
 }
+
+/// `import-progress`, at most about ten a second.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportProgressEvent {
+    pub run_id: i64,
+    /// One of the active states.
+    pub phase: ImportRunStatus,
+    pub current: i64,
+    pub total: i64,
+    pub bytes_done: i64,
+    pub bytes_total: i64,
+    pub current_file: Option<String>,
+}
+
+/// `import-complete`: a source read or an import ended, however it ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCompleteEvent {
+    pub run_id: i64,
+    pub status: ImportRunStatus,
+}

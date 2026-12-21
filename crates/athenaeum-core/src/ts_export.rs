@@ -1,4 +1,4 @@
-//! Assembles the 9 frontend type files from the Rust model types.
+//! Assembles the 10 frontend type files from the Rust model types.
 //! Diffed against disk by tests/ts_contract.rs; regenerate with:
 //!   TS_RS_WRITE=1 cargo test -p athenaeum-core --test ts_contract
 //!
@@ -515,6 +515,33 @@ pub fn generated_files() -> Vec<(&'static str, String)> {
             crate::mcp::plans::PlanSelection,
             crate::mcp::plans::PlanAnswer,
         ]))),
+        // Import (`docs/design/2026-12-21-import.md`). The default templates are a value: "reset to default" must be core's.
+        ("import.ts", js_safe_ints(format!("{HEADER}import type {{ FileFormat, ImageType }} from './models';\n\n{}\
+             export const DEFAULT_IMPORT_TEMPLATES: ImportTemplates = {};\n", decls![
+            crate::import::models::ImportRunStatus,
+            crate::import::models::ImportCopyStatus,
+            crate::import::models::ImportSecondStatus,
+            crate::import::models::ImportKnown,
+            crate::import::models::ImportReviewReason,
+            crate::import::models::ImportSection,
+            crate::import::models::ImportMissingCalibration,
+            crate::import::models::ImportTemplates,
+            crate::import::models::ImportFollowUp,
+            crate::import::models::ImportOptions,
+            crate::import::models::ImportSourceError,
+            crate::import::models::ImportCounts,
+            crate::import::models::ImportUncalibratedLights,
+            crate::import::models::ImportSummary,
+            crate::import::models::ImportRun,
+            crate::import::models::ImportItem,
+            crate::import::models::ImportGroup,
+            crate::import::models::ImportFolder,
+            crate::import::models::ImportSpace,
+            crate::import::models::ImportPlanPage,
+            crate::import::models::ImportEdit,
+            crate::import::models::ImportProgressEvent,
+            crate::import::models::ImportCompleteEvent,
+        ], serde_json::to_string_pretty(&crate::import::models::ImportTemplates::default()).expect("templates are plain text")))),
         // The fork's update switch: a value, not a type, so the frontend cannot disagree with core about it.
         ("fork.ts", format!(
             "{HEADER}export const UPDATES_ENABLED: boolean = {};\nexport const UPDATES_OFF = {:?};\n",
