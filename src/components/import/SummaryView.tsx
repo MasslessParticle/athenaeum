@@ -1,0 +1,166 @@
+import type { ReactNode } from 'react';
+import { CheckCircle2, XCircle } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import type { ImportRun, ImportSummary, ImportUncalibratedLights } from '../../types/import';
+import { useImportFailures } from '../../hooks/useImportFailures';
+import { formatTimestamp } from '../../utils/dateFormatting';
+import { Button, Card, FilterDot } from '../ui';
+import { count, formatSize, plural } from './importFormat';
+import { filesLeft } from './runState';
+import { NotFrames } from './SourcePanel';
+
+/** What an ended import did. Its first line answers the question that matters before a card is wiped. */
+export function SummaryView({ run, busy, error, onRetry, onAnother, onReadAgain }: {
+  run: ImportRun;
+  busy: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onAnother: () => void;
+  onReadAgain: () => void;
+}) {
+  const s = run.summary;
+  const good = s?.allVerified ?? false;
+  const failed = run.counts.failed + (s?.secondFailed ?? 0);
+  return (
+    <div className="mx-auto flex w-full max-w-[860px] flex-col gap-3">
+      <Card className="!px-6 !py-5">
+        <p className="text-[12px] text-content-faint">Was every selected file copied and checked?</p>
+        <div className="mt-1.5 flex gap-3">
+          {good ? <CheckCircle2 size={28} className="mt-0.5 shrink-0 text-success" /> : <XCircle size={28} className="mt-0.5 shrink-0 text-error" />}
+          <div className="min-w-0 flex-1">
+            <h3 className="text-[20px] font-semibold leading-snug text-content">{answer(run)}</h3>
+            <p className="mt-1 text-[12.5px] text-content-muted">
+              {good ? 'Every copy was read back and matches its original.' : run.error ?? 'Keep the originals until the missing files are copied.'}
+            </p>
+          </div>
+        </div>
+        <Numbers run={run} />
+        {error && <p role="alert" className="mt-3 text-[12.5px] text-error">{error}</p>}
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          {failed > 0 && <Button variant="primary" className="!px-4 !py-1.5 !text-[13px]" disabled={busy} onClick={onRetry}>Retry failed</Button>}
+          {!good && failed === 0 && <Button variant="primary" className="!px-4 !py-1.5 !text-[13px]" disabled={busy} onClick={onReadAgain}>Read this folder again</Button>}
+          <Link to="/objects" className={`inline-flex items-center rounded border px-3 py-1.5 text-[13px] leading-[1.4] transition-colors ${good ? 'border-accent bg-accent font-semibold text-surface hover:border-accent-hover hover:bg-accent-hover' : 'border-border text-content-secondary hover:bg-surface-hover'}`}>
+            Open Objects
+          </Link>
+          <Button className="!px-3 !py-1.5 !text-[13px]" disabled={busy} onClick={onAnother}>Import another folder</Button>
+          {run.finishedAt && <span className="ml-auto text-[12px] tabular-nums text-content-faint">{formatTimestamp(run.finishedAt)}</span>}
+        </div>
+      </Card>
+
+      {failed > 0 && <Failures run={run} total={failed} />}
+      {s && s.followUpErrors.length > 0 && (
+        <Card className="!px-6" title="Steps after the copy that failed" subtitle="The copied files are not affected.">
+          <ul className="flex flex-col gap-1 text-[12px] text-warning">{s.followUpErrors.map((e, n) => <li key={n}>{e}</li>)}</ul>
+        </Card>
+      )}
+      {s && s.lightsWithoutCalibration.length > 0 && <Uncalibrated sets={s.lightsWithoutCalibration} />}
+      <LeftOut run={run} summary={s} />
+    </div>
+  );
+}
+
+function answer(run: ImportRun): string {
+  const { selected, copied } = run.counts;
+  const s = run.summary;
+  if (s?.allVerified) return `Yes, ${selected === 1 ? 'the selected file was' : `all ${count(selected)} selected files were`} copied and checked`;
+  // Never "No. 3 of 278", which reads as a number.
+  const stopped = run.status === 'cancelled' ? 'No, the import was cancelled and ' : 'No, ';
+  const left = filesLeft(run);
+  if (left > 0) {
+    return copied === 0
+      ? `${stopped}none of the ${plural(selected, 'selected file')} ${selected === 1 ? 'was' : 'were'} copied`
+      : `${stopped}${count(left)} of ${plural(selected, 'selected file')} ${left === 1 ? 'is' : 'are'} missing`;
+  }
+  if (s && s.secondFailed > 0) return `${stopped}the library has every file, but ${plural(s.secondFailed, 'second copy', 'second copies')} failed`;
+  return `${stopped}not every file was checked`;
+}
+
+function Numbers({ run }: { run: ImportRun }) {
+  const s = run.summary;
+  // `counts.copied` holds what is in the library, files that were there already included.
+  const there = s?.adopted ?? 0;
+  const skipped = s ? s.skippedKnown + s.skippedUnticked + s.skippedReview : 0;
+  const cells: [string, number, string, string?][] = [
+    ['Copied', Math.max(0, run.counts.copied - there), 'text-content', s ? formatSize(s.bytes) : undefined],
+    ['Already there', there, 'text-content'],
+    ['Left out', skipped, 'text-content'],
+    ['Failed', run.counts.failed, run.counts.failed > 0 ? 'text-error' : 'text-content'],
+    ...(s && s.secondCopied + s.secondFailed > 0 ? [['Second copies', s.secondCopied, 'text-content'] as [string, number, string]] : []),
+  ];
+  return (
+    <dl className="mt-4 flex flex-wrap gap-x-10 gap-y-2 border-t border-line pt-3.5">
+      {cells.map(([label, n, tone, sub]) => (
+        <div key={label} className="flex flex-col">
+          <dt className="text-[12px] text-content-faint">{label}</dt>
+          <dd className={`text-[18px] font-semibold leading-tight tabular-nums ${tone}`}>
+            {count(n)}{sub && n > 0 && <span className="ml-1.5 text-[12px] font-normal text-content-muted">{sub}</span>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Failures({ run, total }: { run: ImportRun; total: number }) {
+  const { failures, loading, error } = useImportFailures(run);
+  return (
+    <Card className="!px-6" title="Failed" subtitle={plural(total, 'file')}>
+      {error ? <p role="alert" className="text-[12px] text-error">The list could not be loaded: {error}</p>
+        : loading ? <p className="text-[12px] text-content-faint">Loading…</p>
+          : (
+            <ul className="flex max-h-[260px] flex-col gap-2 overflow-auto text-[12px]">
+              {failures.map((f) => (
+                <li key={`${f.id}-${f.second}`}>
+                  <span className="block break-all font-mono text-[11.5px] text-content">{f.relPath}</span>
+                  <span className="text-error">{f.second && 'Second copy: '}{f.error}</span>
+                </li>
+              ))}
+              {failures.length < total && <li className="text-content-faint">and {count(total - failures.length)} more</li>}
+            </ul>
+          )}
+    </Card>
+  );
+}
+
+const MISSING = { flat: 'flats', dark: 'darks' } as const;
+
+function Uncalibrated({ sets }: { sets: ImportUncalibratedLights[] }) {
+  return (
+    <Card className="!px-6" title="Lights still without calibration" subtitle="Import the missing frames later and they are matched then.">
+      <ul className="text-[12px]">
+        {sets.map((l) => (
+          <li key={`${l.frameSetId}-${l.filter}`} className="flex items-center gap-3 border-t border-line-soft py-1.5 first:border-t-0">
+            <Link to={`/objects/${l.frameSetId}?tab=calibration`} className="min-w-0 flex-1 truncate font-semibold text-accent hover:underline">{l.name}</Link>
+            <span className="w-[80px] shrink-0 truncate text-content-muted">{l.filter && <><FilterDot filter={l.filter} />{l.filter}</>}</span>
+            <span className="w-[80px] shrink-0 text-right tabular-nums text-content-muted">{plural(l.lights, 'light')}</span>
+            <span className="w-[130px] shrink-0 text-warning">no {l.missing.map((m) => MISSING[m]).join(' or ')}</span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+/** Every file of the source that is not in the library, with the reason. */
+function LeftOut({ run, summary }: { run: ImportRun; summary: ImportSummary | null }) {
+  const reasons: [number, ReactNode][] = summary ? [
+    [summary.skippedKnown, 'already imported or in the catalog'],
+    [summary.skippedReview, 'still needed review'],
+    [summary.skippedUnticked, 'unticked by you'],
+  ] : [];
+  const shown = reasons.filter(([n]) => n > 0);
+  const others = Object.keys(run.otherFiles).length > 0 || run.sourceErrors.length > 0;
+  if (shown.length === 0 && !others) return null;
+  return (
+    <Card className="!px-6" title="Left out">
+      <div className="flex flex-col gap-2 text-[12px] text-content-muted">
+        {shown.length > 0 && (
+          <ul className="flex flex-col gap-0.5">
+            {shown.map(([n, why], k) => <li key={k}><span className="font-semibold tabular-nums text-content">{plural(n, 'frame')}</span> {why}</li>)}
+          </ul>
+        )}
+        <NotFrames run={run} />
+      </div>
+    </Card>
+  );
+}

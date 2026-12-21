@@ -28,9 +28,11 @@ export interface CheckboxProps {
   ariaLabel?: string;
   /** Some, not all: shows a dash and sets the input's `indeterminate` (read as "mixed"). Only shown while unchecked. */
   indeterminate?: boolean;
+  /** `-1` in a list whose rows take the keyboard themselves. */
+  tabIndex?: number;
 }
 
-export function Checkbox({ checked, onChange, label, description, disabled, size = 'md', role = 'checkbox', ariaLabel, indeterminate = false }: CheckboxProps) {
+export function Checkbox({ checked, onChange, label, description, disabled, size = 'md', role = 'checkbox', ariaLabel, indeterminate = false, tabIndex }: CheckboxProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const mixed = indeterminate && !checked;
   useEffect(() => {
@@ -46,6 +48,7 @@ export function Checkbox({ checked, onChange, label, description, disabled, size
         type="checkbox"
         role={role}
         aria-label={ariaLabel}
+        tabIndex={tabIndex}
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}

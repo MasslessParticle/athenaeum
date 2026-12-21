@@ -1,0 +1,381 @@
+import { StrictMode } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ImportItem, ImportRun, ImportRunStatus, ImportSummary } from '../types/import';
+import { deferred, ImportBackend, makeItem, makeRun } from '../test/importBackend';
+import { NavHistoryProvider } from '../contexts/NavHistoryContext';
+import Import from './Import';
+
+vi.mock('../api');
+
+let backend: ImportBackend;
+
+beforeEach(() => {
+  localStorage.clear();
+  URL.createObjectURL = vi.fn(() => 'blob:preview');
+  URL.revokeObjectURL = vi.fn();
+  // jsdom has neither.
+  Element.prototype.scrollIntoView = vi.fn();
+  vi.stubGlobal('CSS', { escape: (s: string) => s.replace(/["\\]/g, '\\$&') });
+  backend = new ImportBackend();
+  backend.install();
+});
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+const page = (strict = false) => {
+  const tree = <MemoryRouter><NavHistoryProvider><Import /></NavHistoryProvider></MemoryRouter>;
+  return render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+};
+const review = (items: ImportItem[]) => { backend.items = items; backend.runs = [makeRun(1, 'ready')]; };
+const row = (name: string | RegExp) => screen.findByRole('row', { name });
+const box = (name: string) => screen.findByRole('checkbox', { name });
+const button = (name: string | RegExp) => screen.findByRole('button', { name });
+const edits = () => backend.calls('edit_import_items');
+
+const summary = (over: Partial<ImportSummary> = {}): ImportSummary => ({
+  copied: 5, adopted: 0, skippedKnown: 0, skippedUnticked: 0, skippedReview: 0, failed: 0, bytes: 250_000_000,
+  secondCopied: 0, secondFailed: 0, allVerified: true, lightsWithoutCalibration: [], followUpErrors: [], ...over,
+});
+const counts = (over: Partial<ImportRun['counts']> = {}) => ({ found: 5, selected: 5, known: 0, needsReview: 0, copied: 5, failed: 0, ...over });
+
+const conflict = (id: number): ImportItem => makeItem(id, {
+  fileName: `odd_${id}.fit`, relPath: `Flat/odd_${id}.fit`, suggestedType: 'Flat', reviewReasons: ['type_conflict'], selected: false, exptime: 2,
+});
+
+describe('review', () => {
+  it('takes the suggestion with one click and imports the frame as what it is', async () => {
+    review([makeItem(1), conflict(2)]);
+    page();
+    expect(await screen.findByText(/The header says Light, the file or folder name says Flat/)).toBeTruthy();
+    expect(await button('Import 1 frame, 50 MB')).toBeTruthy();
+    fireEvent.click(await button('It is a flat'));
+    expect(await button('Import 2 frames, 100 MB')).toBeTruthy();
+    expect(edits()).toEqual([{ runId: 1, itemIds: [2], edit: { frameType: 'Flat' } }]);
+    expect(screen.queryByText('Needs review')).toBeNull();
+  });
+
+  it('keeps the header type when the user says so', async () => {
+    review([makeItem(1), conflict(2)]);
+    page();
+    fireEvent.click(await button('Keep Light'));
+    await waitFor(() => expect(edits()).toEqual([{ runId: 1, itemIds: [2], edit: { frameType: 'Light' } }]));
+    await waitFor(() => expect(screen.queryByText('Needs review')).toBeNull());
+  });
+
+  it('answers for a whole group that asks the same', async () => {
+    review([conflict(1), conflict(2), conflict(3)]);
+    page();
+    fireEvent.click(await button('They are flats'));
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0]).toMatchObject({ groupId: expect.any(String), edit: { frameType: 'Flat' } });
+    expect(await button('Import 3 frames, 150 MB')).toBeTruthy();
+  });
+
+  it('opens the correction form for a light without a target', async () => {
+    review([makeItem(1, { object: null, reviewReasons: ['no_target'], selected: false })]);
+    page();
+    fireEvent.click(await button('Set the target'));
+    fireEvent.change(await screen.findByLabelText('Target'), { target: { value: 'M 33' } });
+    fireEvent.click(await button('Correct 1 frame'));
+    expect(await row('M 33 Lights Ha')).toBeTruthy();
+    expect(edits()[0]).toEqual({ runId: 1, itemIds: [1], edit: { target: 'M 33' } });
+  });
+});
+
+describe('ticks', () => {
+  it('shows none, some and all, and answers before the backend does', async () => {
+    review([makeItem(1), makeItem(2)]);
+    page();
+    const all = await box('Import M 31 Lights Ha') as HTMLInputElement;
+    const mixed = () => all.indeterminate || all.getAttribute('aria-checked') === 'mixed';
+    expect(all.checked).toBe(true);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open M 31 Lights Ha' }));
+    fireEvent.click(await box('Import frame_0001.fit'));
+    await waitFor(() => expect(mixed()).toBe(true));
+    expect(screen.getByText('1 of 2 ticked')).toBeTruthy();
+    fireEvent.click(all);
+    await waitFor(() => expect(screen.getByText('2 of 2 ticked')).toBeTruthy());
+
+    const answer = deferred<unknown>();
+    backend.routes.edit_import_items = () => answer.promise;
+    fireEvent.click(all);
+    expect(all.checked).toBe(false);
+    expect((await button(/^Import 2 frames/)).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('keeps known frames unticked at the bottom, tickable except what Athenaeum made', async () => {
+    review([
+      makeItem(1),
+      makeItem(2, { known: 'in_catalog', selected: false }),
+      makeItem(3, { known: 'app_output', selected: false }),
+    ]);
+    page();
+    fireEvent.click(await button(/Already imported/));
+    fireEvent.click(await button(/^Open M 31 Lights Ha 2026-11-13/));
+    expect((await box('Import frame_0003.fit') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText('In the catalog')).toBeTruthy();
+    fireEvent.click(await box('Import frame_0002.fit'));
+    expect(await button('Import 2 frames, 100 MB')).toBeTruthy();
+  });
+});
+
+describe('corrections', () => {
+  it('corrects a selection, marks it, and puts the header value back', async () => {
+    review([makeItem(1), makeItem(2), makeItem(3)]);
+    page();
+    fireEvent.click(await button('Open M 31 Lights Ha'));
+    fireEvent.click(await row('frame_0001.fit'));
+    fireEvent.click(await row('frame_0002.fit'), { shiftKey: true });
+    expect(await screen.findByText('2 frames selected')).toBeTruthy();
+    fireEvent.click(await button('Correct…'));
+    fireEvent.change(await screen.findByLabelText('Filter'), { target: { value: 'OIII' } });
+    fireEvent.click(await button('Correct 2 frames'));
+    expect(await row('M 31 Lights OIII')).toBeTruthy();
+    expect(edits()).toEqual([{ runId: 1, itemIds: [1, 2], edit: { filter: 'OIII' } }]);
+
+    fireEvent.click(await button('Open M 31 Lights OIII'));
+    fireEvent.click(await row('frame_0001.fit'));
+    expect((await screen.findAllByText('Corrected')).length).toBe(2);
+    fireEvent.click(await button('Put back the filter'));
+    await waitFor(() => expect(edits()[1]).toEqual({ runId: 1, itemIds: [1], edit: { filter: null } }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Put back the filter' })).toBeNull());
+  });
+
+  it('keeps the group open and selected when its own correction renames it', async () => {
+    review([makeItem(1), makeItem(2)]);
+    page();
+    fireEvent.click(await button('Open M 31 Lights Ha'));
+    fireEvent.click(await row('M 31 Lights Ha'));
+    fireEvent.click(await button('Correct…'));
+    fireEvent.change(await screen.findByLabelText('Target'), { target: { value: 'NGC 224' } });
+    fireEvent.click(await button('Correct 2 frames'));
+    const renamed = await row('NGC 224 Lights Ha');
+    expect(renamed.getAttribute('aria-expanded')).toBe('true');
+    expect(renamed.getAttribute('aria-selected')).toBe('true');
+    expect(await row('frame_0002.fit')).toBeTruthy();
+  });
+
+  it('shows a refused correction and reads the plan again', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    review([makeItem(1)]);
+    backend.routes.edit_import_items = () => Promise.reject('the catalog is locked');
+    page();
+    await box('Import M 31 Lights Ha');
+    const reads = backend.calls('get_import_plan').length;
+    fireEvent.click(await box('Import M 31 Lights Ha'));
+    expect(await screen.findByText(/the catalog is locked/)).toBeTruthy();
+    await waitFor(() => expect(backend.calls('get_import_plan').length).toBeGreaterThan(reads));
+    expect((await box('Import M 31 Lights Ha') as HTMLInputElement).checked).toBe(true);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it('sends edits one after another', async () => {
+    review([makeItem(1), makeItem(2, { filter: 'OIII' })]);
+    page();
+    const first = deferred<unknown>();
+    let asked = 0;
+    backend.routes.edit_import_items = () => { asked += 1; return asked === 1 ? first.promise : backend.plan(1); };
+    fireEvent.click(await box('Import M 31 Lights Ha'));
+    fireEvent.click(await box('Import M 31 Lights OIII'));
+    await act(async () => { await Promise.resolve(); });
+    expect(asked).toBe(1);
+    await act(async () => { first.resolve(backend.plan(1)); });
+    await waitFor(() => expect(asked).toBe(2));
+  });
+
+  it('drops the answer to an edit of a plan that was replaced meanwhile', async () => {
+    review([makeItem(1)]);
+    page();
+    const late = deferred<unknown>();
+    const stale = backend.plan(1);
+    backend.routes.edit_import_items = () => late.promise;
+    fireEvent.click(await box('Import M 31 Lights Ha'));
+    backend.items = [makeItem(9, { object: 'M 42' })];
+    backend.runs = [makeRun(2, 'ready')];
+    // The new plan is held back, so an old answer taken for it would stay on screen.
+    const fresh = deferred<unknown>();
+    backend.routes.get_import_plan = () => fresh.promise;
+    act(() => backend.emit('import-complete', { runId: 2, status: 'ready' }));
+    await waitFor(() => expect(screen.queryByRole('row', { name: 'M 31 Lights Ha' })).toBeNull());
+    await act(async () => { late.resolve(stale); });
+    expect(screen.queryByRole('row', { name: 'M 31 Lights Ha' })).toBeNull();
+    await act(async () => { delete backend.routes.get_import_plan; fresh.resolve(backend.plan(2)); });
+    expect(await row('M 42 Lights Ha')).toBeTruthy();
+  });
+});
+
+it('works by keyboard: arrows move, right opens, space ticks', async () => {
+  review([makeItem(1), makeItem(2)]);
+  page();
+  const group = await row('M 31 Lights Ha');
+  group.focus();
+  fireEvent.click(group);
+  fireEvent.keyDown(group, { key: 'ArrowRight' });
+  await row('frame_0001.fit');
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+  await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('frame_0001.fit'));
+  fireEvent.keyDown(document.activeElement!, { key: ' ' });
+  await waitFor(() => expect(edits()).toEqual([{ runId: 1, itemIds: [1], edit: { selected: false } }]));
+});
+
+it('says why the import cannot start, beside the button that waits', async () => {
+  review([makeItem(1)]);
+  backend.blockers = ['Choose a library folder.'];
+  page();
+  const why = await screen.findByRole('list', { name: 'Why the import cannot start' });
+  expect(within(why).getByText('Choose a library folder.')).toBeTruthy();
+  expect((await button(/^Import 1 frame/)).hasAttribute('disabled')).toBe(true);
+});
+
+it('shows a refused folder template at its field and keeps what was typed', async () => {
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  review([makeItem(1)]);
+  backend.routes.set_import_options = () => Promise.reject('Folder template "Lights/{x}": {x} is not a known token');
+  page();
+  fireEvent.click(await button(/How folders are named/));
+  const field = await screen.findByLabelText('Lights') as HTMLInputElement;
+  fireEvent.change(field, { target: { value: 'Lights/{x}' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  fireEvent.blur(field);
+  expect(await screen.findByText(/is not a known token/)).toBeTruthy();
+  expect(field.value).toBe('Lights/{x}');
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  expect(backend.calls('set_import_options')).toHaveLength(1);
+  logged.mockRestore();
+});
+
+it('goes from the button through progress to the summary by events', async () => {
+  review([makeItem(1), makeItem(2)]);
+  backend.routes.start_import = () => {
+    backend.runs = [makeRun(1, 'copying', { counts: counts({ found: 2, selected: 2, copied: 0 }) })];
+    return backend.runs[0];
+  };
+  page();
+  fireEvent.click(await button('Import 2 frames, 100 MB'));
+  expect(await screen.findByText('Importing 2 frames')).toBeTruthy();
+  act(() => backend.emit('import-progress', {
+    runId: 1, phase: 'copying', current: 1, total: 2, bytesDone: 50_000_000, bytesTotal: 100_000_000, currentFile: 'Light/frame_0002.fit',
+  }));
+  expect(await screen.findByText('Light/frame_0002.fit')).toBeTruthy();
+  // Another run's events are not this one's.
+  act(() => backend.emit('import-progress', { runId: 7, phase: 'copying', current: 9, total: 9, bytesDone: 1, bytesTotal: 1, currentFile: 'other.fit' }));
+  expect(screen.queryByText('other.fit')).toBeNull();
+  backend.runs = [makeRun(1, 'done', { counts: counts({ found: 2, selected: 2, copied: 2 }), summary: summary({ copied: 2 }) })];
+  act(() => backend.emit('import-complete', { runId: 1, status: 'done' }));
+  expect(await screen.findByText('Yes, all 2 selected files were copied and checked')).toBeTruthy();
+  // A progress event that trails the end changes nothing.
+  act(() => backend.emit('import-progress', { runId: 1, phase: 'copying', current: 2, total: 2, bytesDone: 1, bytesTotal: 1, currentFile: 'late.fit' }));
+  expect(screen.queryByText('Importing 2 frames')).toBeNull();
+});
+
+it('stays on the summary when the end overtakes the answer to the start', async () => {
+  review([makeItem(1)]);
+  const answer = deferred<ImportRun>();
+  backend.routes.start_import = () => answer.promise;
+  page();
+  fireEvent.click(await button('Import 1 frame, 50 MB'));
+  await waitFor(() => expect(backend.calls('start_import')).toHaveLength(1));
+  backend.runs = [makeRun(1, 'done', { counts: counts({ found: 1, selected: 1, copied: 1 }), summary: summary() })];
+  act(() => backend.emit('import-complete', { runId: 1, status: 'done' }));
+  await act(async () => { answer.resolve(makeRun(1, 'copying')); });
+  expect(await screen.findByText('Yes, the selected file was copied and checked')).toBeTruthy();
+});
+
+describe('summary', () => {
+  it('says no first, names each failed file with its reason, and retries only those', async () => {
+    backend.items = [makeItem(1), makeItem(2, { copyStatus: 'failed', error: 'the file changed since the review' })];
+    backend.runs = [makeRun(1, 'done', { counts: counts({ found: 2, selected: 2, copied: 1, failed: 1 }), summary: summary({ copied: 1, failed: 1, allVerified: false }) })];
+    backend.routes.resume_import = () => backend.runs[0];
+    page();
+    expect(await screen.findByText('No, 1 of 2 selected files is missing')).toBeTruthy();
+    expect(await screen.findByText('the file changed since the review')).toBeTruthy();
+    fireEvent.click(await button('Retry failed'));
+    await waitFor(() => expect(backend.calls('resume_import')).toEqual([{ runId: 1, retryFailed: true }]));
+  });
+
+  it('links lights without calibration to their object, and stays away once another folder is asked for', async () => {
+    backend.runs = [makeRun(1, 'done', {
+      counts: counts(),
+      summary: summary({ lightsWithoutCalibration: [{ frameSetId: 12, name: 'M 31', filter: 'Ha', lights: 5, missing: ['flat', 'dark'] }] }),
+    })];
+    const { unmount } = page();
+    expect((await screen.findByRole('link', { name: 'M 31' })).getAttribute('href')).toContain('12');
+    expect(screen.getByText('no flats or darks')).toBeTruthy();
+    fireEvent.click(await button('Import another folder'));
+    expect(await button('Choose folder')).toBeTruthy();
+    unmount();
+    page();
+    expect(await button('Choose folder')).toBeTruthy();
+  });
+});
+
+it('offers an interrupted import before anything else and resumes it', async () => {
+  backend.runs = [makeRun(1, 'interrupted', { counts: counts({ copied: 2 }) })];
+  backend.routes.resume_import = () => makeRun(1, 'copying', { counts: counts({ copied: 2 }) });
+  page();
+  expect(await screen.findByText('This import stopped with 3 files left')).toBeTruthy();
+  fireEvent.click(await button('Resume, 3 files left'));
+  expect(await screen.findByText('Importing 5 frames')).toBeTruthy();
+  expect(backend.calls('resume_import')).toEqual([{ runId: 1, retryFailed: false }]);
+});
+
+describe('a reloaded window lands where the import is', () => {
+  const lands: [ImportRunStatus, Partial<ImportRun>, RegExp][] = [
+    ['scanning', {}, /Reading the headers/],
+    ['ready', {}, /1 of 1 ticked/],
+    ['copying', { counts: counts() }, /Importing 5 frames/],
+    ['cataloging', { counts: counts() }, /^Adding to the catalog…$/],
+    ['following_up', { counts: counts() }, /^Grouping lights, matching calibration and analyzing…$/],
+    ['done', { counts: counts(), summary: summary() }, /Yes, all 5 selected files/],
+    ['cancelled', { counts: counts({ copied: 2 }), summary: summary({ allVerified: false }) }, /No, the import was cancelled and 3 of 5 selected files are missing/],
+    ['failed', { counts: counts({ copied: 0 }), error: 'The library folder is gone' }, /The library folder is gone/],
+    ['interrupted', { counts: counts({ copied: 2 }) }, /This import stopped with 3 files left/],
+  ];
+  it.each(lands)('%s', async (status, over, text) => {
+    backend.items = [makeItem(1)];
+    backend.runs = [makeRun(1, status, over)];
+    page();
+    expect(await screen.findByText(text)).toBeTruthy();
+  });
+
+  it('says so when the imports cannot be loaded, and tries again', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    backend.routes.list_imports = () => Promise.reject('no connection');
+    page();
+    expect(await screen.findByText(/The imports could not be loaded: no connection/)).toBeTruthy();
+    delete backend.routes.list_imports;
+    fireEvent.click(await button('Try again'));
+    expect(await button('Choose folder')).toBeTruthy();
+    logged.mockRestore();
+  });
+});
+
+it('asks for pages only in a plan of 10 000 frames', async () => {
+  review(Array.from({ length: 10_000 }, (_, n) => makeItem(n + 1)));
+  page();
+  expect(await screen.findByText('10,000 of 10,000 ticked')).toBeTruthy();
+  // Closed groups fetch nothing.
+  expect(backend.calls('get_import_plan').every((c) => c.limit === 0)).toBe(true);
+  fireEvent.click(await button('Open M 31 Lights Ha'));
+  await row('frame_0100.fit');
+  expect(screen.getAllByRole('row')).toHaveLength(101);
+  fireEvent.click(await button('Next 100'));
+  await row('frame_0101.fit');
+  expect(screen.getAllByRole('row')).toHaveLength(101);
+  const asked = backend.calls('get_import_plan');
+  expect(Math.max(...asked.map((c) => c.limit))).toBe(100);
+  expect(asked.filter((c) => c.groupId !== null).map((c) => c.offset)).toEqual([0, 100]);
+});
+
+it('leaks no listener through a StrictMode double mount', async () => {
+  review([makeItem(1)]);
+  const { unmount } = page(true);
+  await row('M 31 Lights Ha');
+  expect(backend.listening('import-progress')).toBe(1);
+  expect(backend.listening('import-complete')).toBe(1);
+  unmount();
+  expect(backend.listening('import-progress')).toBe(0);
+  expect(backend.listening('import-complete')).toBe(0);
+});

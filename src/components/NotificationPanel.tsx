@@ -21,6 +21,7 @@ import {
   RefreshCw,
   Users,
   SquareStack,
+  HardDriveDownload,
   type LucideIcon,
 } from 'lucide-react';
 import { useNotifications, type NotificationKind } from '../contexts/NotificationContext';
@@ -44,6 +45,7 @@ const KIND_ICON: Record<NotificationKind, LucideIcon> = {
   stacking: SquareStack,
   sync: RefreshCw,
   project: Users,
+  import: HardDriveDownload,
   generic: Bell,
 };
 

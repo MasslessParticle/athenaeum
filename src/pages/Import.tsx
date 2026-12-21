@@ -1,0 +1,151 @@
+import { useCallback, useState } from 'react';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { HistoryNav } from '../components/HistoryNav';
+import { DestinationPanel } from '../components/import/DestinationPanel';
+import { FramesPanel } from '../components/import/FramesPanel';
+import { ImportFooter } from '../components/import/ImportFooter';
+import { InterruptedView } from '../components/import/InterruptedView';
+import { RunningView } from '../components/import/RunningView';
+import { SourcePanel } from '../components/import/SourcePanel';
+import { SummaryView } from '../components/import/SummaryView';
+import { errorText, plural } from '../components/import/importFormat';
+import { filesLeft, modeOf } from '../components/import/runState';
+import { Button, Card } from '../components/ui';
+import { useImportReview } from '../hooks/useImportReview';
+import { useImportRun, type ImportRunApi } from '../hooks/useImportRun';
+
+/** `/import`: copy a night from a card, drive or network folder into the library and catalog it. */
+export default function Import() {
+  const state = useImportRun();
+  const { run } = state;
+  const mode = modeOf(run);
+  return (
+    <div className="flex h-full min-h-0 flex-col p-4 pt-3">
+      <div className="mb-3 flex shrink-0 items-center gap-2">
+        <HistoryNav />
+        <h2 className="text-2xl font-bold">
+          Import
+          <span className="ml-3 text-sm font-normal text-content-muted">Copy a night into your library and catalog it</span>
+        </h2>
+      </div>
+
+      {state.loading ? (
+        <p className="py-6 text-center text-[12.5px] text-content-muted">Loading…</p>
+      ) : state.loadError && !run ? (
+        <Card className="mx-auto w-full max-w-[560px] text-[12.5px]">
+          <p role="alert" className="mb-3 text-error">The imports could not be loaded: {state.loadError}</p>
+          <Button onClick={() => void state.refresh()}>Try again</Button>
+        </Card>
+      ) : (
+        <>
+          {state.interrupted && mode !== 'interrupted' && mode !== 'running' && (
+            <div className="mb-3 flex shrink-0 items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-[12.5px] text-content">
+              <span className="min-w-0 flex-1 truncate" title={state.interrupted.sourcePath}>
+                An earlier import stopped with {plural(filesLeft(state.interrupted), 'file')} left: <span className="font-mono text-[11.5px]">{state.interrupted.sourcePath}</span>
+              </span>
+              <Button onClick={() => state.show(state.interrupted!.id)}>Show it</Button>
+            </div>
+          )}
+          {mode === 'setup' ? (
+            <Setup state={state} />
+          ) : (
+            <div className="min-h-0 flex-1 overflow-auto pb-4">
+              {run && mode === 'running' && (
+                <>
+                  <RunningView run={run} progress={state.progress} samples={state.samples} cancelling={state.cancelling} onCancel={() => void state.cancel(run.id)} />
+                  {state.actionError && <p role="alert" className="mx-auto mt-3 max-w-[720px] text-[12.5px] text-error">{state.actionError}</p>}
+                </>
+              )}
+              {run && mode === 'interrupted' && (
+                <InterruptedView run={run} busy={state.busy} error={state.actionError} onResume={() => void state.resume(run.id, false)} onAnother={state.another} />
+              )}
+              {run && mode === 'summary' && (
+                <SummaryView
+                  run={run}
+                  busy={state.busy}
+                  error={state.actionError}
+                  onRetry={() => void state.resume(run.id, true)}
+                  onAnother={state.another}
+                  onReadAgain={() => void state.scan(run.sourcePath, run.libraryPath)}
+                />
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Source, frames and destination side by side; on a narrow page the source lies above the other two. */
+function Setup({ state }: { state: ImportRunApi }) {
+  const { run } = state;
+  const review = useImportReview(run);
+  const { plan } = review;
+  const [zoneError, setZoneError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  /** The folder to read once the user agrees to lose the corrections made here. */
+  const [replaceWith, setReplaceWith] = useState<string | null>(null);
+
+  const { scan } = state;
+  const libraryPath = plan.options?.libraryPath ?? null;
+  const read = useCallback((path: string) => { void scan(path, libraryPath); }, [scan, libraryPath]);
+  const { edited } = review;
+  const onScan = useCallback((path: string) => { if (edited) setReplaceWith(path); else read(path); }, [edited, read]);
+
+  const { changeOptions } = plan;
+  const onTimeZone = useCallback((timeZone: string | null) => {
+    setZoneError(null);
+    changeOptions((o) => ({ ...o, timeZone })).catch((err) => setZoneError(errorText(err)));
+  }, [changeOptions]);
+
+  const onImport = async () => {
+    if (!run) return;
+    setStarting(true);
+    // What was ticked or chosen a moment ago is part of what starts.
+    await plan.settled();
+    await state.start(run.id);
+    setStarting(false);
+  };
+
+  const ready = run?.status === 'ready';
+  return (
+    <>
+      <div className="min-h-0 flex-1 [container-type:size]">
+        <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_270px] grid-rows-[auto_minmax(0,1fr)] gap-3 [@container_(min-width:920px)]:grid-cols-[250px_minmax(0,1fr)_300px] [@container_(min-width:920px)]:grid-rows-[minmax(0,1fr)]">
+          <SourcePanel
+            className="col-span-2 max-h-[34cqh] [@container_(min-width:920px)]:col-span-1 [@container_(min-width:920px)]:max-h-none"
+            run={run && plan.overview && ready ? plan.overview.run : run}
+            progress={state.progress}
+            cancelling={state.cancelling}
+            busy={state.busy}
+            timeZone={plan.options?.timeZone ?? null}
+            zoneError={zoneError}
+            onScan={onScan}
+            onCancel={() => { if (run) void state.cancel(run.id); }}
+            onTimeZone={onTimeZone}
+          />
+          {ready ? (
+            <FramesPanel review={review} runId={run.id} zone={plan.options?.timeZone ?? run.computerTimeZone} />
+          ) : (
+            <Card title="Frames" className="min-h-0">
+              <p className="py-6 text-center text-[12.5px] text-content-faint">
+                {run?.status === 'scanning' ? 'The frames appear here when the folder has been read.' : 'Your frames appear here by night, target and filter, so you can check them before anything is copied.'}
+              </p>
+            </Card>
+          )}
+          <DestinationPanel options={plan.options} optionsError={plan.optionsError} overview={ready ? plan.overview : null} onChange={changeOptions} onReload={() => void plan.reloadOptions()} />
+        </div>
+      </div>
+      <ImportFooter run={run} overview={plan.overview} updating={plan.updating} starting={starting} error={state.actionError} onImport={() => void onImport()} />
+      <ConfirmDialog
+        isOpen={replaceWith !== null}
+        title="Read the folder again?"
+        message="Your ticks and corrections for the frames on this page are dropped."
+        confirmText="Read folder"
+        onCancel={() => setReplaceWith(null)}
+        onConfirm={() => { const path = replaceWith; setReplaceWith(null); if (path) read(path); }}
+      />
+    </>
+  );
+}

@@ -1,0 +1,69 @@
+import { Check, Loader2 } from 'lucide-react';
+import type { ImportProgressEvent, ImportRun } from '../../types/import';
+import { Button, Card, ProgressBar } from '../ui';
+import { count, followUpLabel, formatSize, plural, secondsLeft, timeLeftText, type ByteSample } from './importFormat';
+
+/** An import at work: which step, how far, and Cancel. */
+export function RunningView({ run, progress, samples, cancelling, onCancel }: {
+  run: ImportRun;
+  progress: ImportProgressEvent | null;
+  samples: ByteSample[];
+  cancelling: boolean;
+  onCancel: () => void;
+}) {
+  const steps = [
+    { status: 'copying', label: 'Copying and checking' },
+    { status: 'cataloging', label: 'Adding to the catalog' },
+    { status: 'following_up', label: followUpLabel(run.options.followUp) },
+  ] as const;
+  const at = steps.findIndex((s) => s.status === run.status);
+  const now = progress?.phase === run.status ? progress : null;
+  const copying = run.status === 'copying';
+  // Until the first event of this visit, the run's own counts say how far it is.
+  const done = now?.current ?? (copying ? run.counts.copied : 0);
+  const total = now?.total ?? (copying ? run.counts.selected : 0);
+  const byBytes = copying && now !== null && now.bytesTotal > 0;
+  const percent = byBytes ? (now.bytesDone / now.bytesTotal) * 100 : total > 0 ? (done / total) * 100 : 0;
+  const left = byBytes ? secondsLeft(samples, now.bytesTotal) : null;
+
+  return (
+    <Card className="mx-auto w-full max-w-[720px] !px-6 !py-5">
+      <h3 className="text-[18px] font-semibold text-content">
+        {cancelling ? 'Stopping the import…' : copying ? `Importing ${plural(run.counts.selected, 'frame')}` : `${steps[Math.max(0, at)].label}…`}
+      </h3>
+      <p className="mt-1 break-all text-[12px] text-content-muted">
+        From <span className="font-mono text-[11.5px] text-content">{run.sourcePath}</span>
+        {run.libraryPath && <> to <span className="font-mono text-[11.5px] text-content">{run.libraryPath}</span></>}
+      </p>
+
+      <div className="mt-5" aria-live="off">
+        <ProgressBar percent={percent} className="!h-2" />
+        <div className="mt-2 flex flex-wrap justify-between gap-x-4 text-[12.5px] tabular-nums text-content-muted">
+          <span>
+            {total > 0 && <><span className="font-semibold text-content">{count(done)}</span> of {count(total)} {copying ? 'files' : 'frames'}</>}
+            {byBytes && <span className="ml-3">{formatSize(now.bytesDone)} of {formatSize(now.bytesTotal)}</span>}
+          </span>
+          <span>{left !== null && !cancelling ? timeLeftText(left) : ''}</span>
+        </div>
+        <p className="mt-1 h-4 truncate font-mono text-[11px] text-content-faint" title={now?.currentFile ?? undefined}>{now?.currentFile ?? ''}</p>
+      </div>
+
+      <ol className="mt-4 flex flex-col gap-1.5 border-t border-line pt-4 text-[12.5px]">
+        {steps.map((s, n) => (
+          <li key={s.status} aria-current={n === at ? 'step' : undefined} className={`flex items-center gap-2 ${n === at ? 'font-semibold text-content' : 'text-content-faint'}`}>
+            <span className="flex w-4 justify-center">
+              {n < at ? <Check size={14} className="text-success" /> : n === at ? <Loader2 size={14} className="animate-spin text-accent" /> : <span className="h-1.5 w-1.5 rounded-full bg-border" />}
+            </span>
+            {s.label}
+            {n < at && <span className="sr-only">, done</span>}
+          </li>
+        ))}
+      </ol>
+
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[12px] text-content-faint">You can leave this page. The import goes on.</p>
+        <Button disabled={cancelling} onClick={onCancel}>Cancel import</Button>
+      </div>
+    </Card>
+  );
+}
