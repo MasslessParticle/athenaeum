@@ -41,3 +41,9 @@ nothing to change (the line is hidden). `set_header_fallbacks` echoes what it re
 default chains back and the preview line stays after Apply. The harness has no events, so the `header-fallbacks-progress` line
 (`Applying… 120 of 312 frames`) never shows here; the section's test drives it. Fixtures: `headerKeywords.mjs`.
 Its Export… downloads a fixed JSON text; Import… (any file) answers by `HARNESS_IMPORT=change|same|refuse`: one changed field (Sensor temperature, the confirm lists it), no change (the dialog says the file matches), or a refusal (a warning notification with the server text). Import's Import button feeds the rules to the autosave; the desktop file dialogs cannot be shown here.
+
+The `import` scenario (`HARNESS_SCENARIO=import npm run ui:harness`, then http://localhost:1430/import) shows the Import page on
+three nights: two targets, four filters, flats, a dark and a bias set, 6 frames in review and 40 known ones. It keeps state and sends
+events: ticks, corrections, options and templates change the plan, and an import runs to its summary. Put it in another state and
+reload the page: `curl -X POST -d '{"state":"running"}' http://127.0.0.1:8790/api/harness_import`, with one of `empty`, `reading`,
+`ready`, `blocked`, `running`, `done`, `failures`, `cancelled`, `interrupted`, `zero`, `big` (7 576 frames). Fixtures: `import.mjs`.
