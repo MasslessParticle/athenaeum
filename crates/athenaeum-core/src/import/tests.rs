@@ -2,111 +2,15 @@
 
 use super::models::*;
 use super::plan::{self, EditTarget, ScanEnd};
-use super::test_support::{fits, put, snapshot};
+use super::test_support::{bias, dest, fits, light, put, snapshot, tick, Bench, ASI};
 use super::{db, source};
 use crate::api::ApiError;
 use crate::db::Database;
 use crate::models::ImageType;
 use rusqlite::{params, Connection};
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
-
-const PACIFIC: &str = "America/Los_Angeles";
-const ASI: (&str, &str) = ("INSTRUME", "'ASI2600MM'");
-
-/// A card, a library and a catalog, each in a folder of its own.
-struct Bench {
-    _tmp: tempfile::TempDir,
-    card: PathBuf,
-    library: PathBuf,
-    db: Database,
-}
-
-impl Bench {
-    fn new() -> Self {
-        Self::with(|path| Database::new(path).unwrap())
-    }
-
-    fn with(open: impl Fn(PathBuf) -> Database) -> Self {
-        let (tmp, base) = crate::test_support::canonical_tempdir();
-        let (card, library) = (base.join("card"), base.join("library"));
-        for dir in [&card, &library, &base.join("catalog")] {
-            std::fs::create_dir(dir).unwrap();
-        }
-        let db = open(base.join("catalog").join("catalog.db"));
-        Self { _tmp: tmp, card, library, db }
-    }
-
-    fn options(&self) -> ImportOptions {
-        ImportOptions {
-            library_path: Some(self.library.to_string_lossy().into_owned()),
-            time_zone: Some(PACIFIC.into()),
-            ..Default::default()
-        }
-    }
-
-    fn scan(&self) -> i64 {
-        let conn = self.db.conn();
-        let run = plan::create_run(&conn, &self.card, &self.options(), &HashSet::new()).unwrap();
-        assert_eq!(plan::scan(&conn, run, &AtomicBool::new(false), &|_| {}).unwrap(), ScanEnd::Ready);
-        run
-    }
-
-    fn items(&self, run: i64) -> HashMap<String, ImportItem> {
-        db::load_items(&self.db.conn(), run).unwrap().into_iter().map(|i| (i.rel_path.clone(), i)).collect()
-    }
-
-    fn page(&self, run: i64) -> ImportPlanPage {
-        plan::page(&self.db.conn(), run, None, 0, 1000, &HashSet::new()).unwrap()
-    }
-
-    fn edit(&self, run: i64, rels: &[&str], edit: ImportEdit) -> Result<(), ApiError> {
-        let items = self.items(run);
-        let ids: Vec<i64> = rels.iter().map(|r| items[*r].id).collect();
-        plan::edit_items(&self.db.conn(), run, EditTarget::Items(&ids), &edit)
-    }
-
-    /// Catalog a folder with the app's scanner.
-    fn catalog(&self, root: &Path) {
-        let conn = self.db.conn();
-        let id = crate::db::upsert_scan_root(&conn, root.to_str().unwrap(), "normal").unwrap();
-        let result = crate::scanner::scan_directory(root, &conn, None, false, id);
-        assert!(result.errors.is_empty(), "{:?}", result.errors);
-    }
-
-    fn file_id(&self, path: &Path) -> i64 {
-        self.db
-            .conn()
-            .query_row("SELECT id FROM files WHERE path = ?1", [path.to_str().unwrap()], |r| r.get(0))
-            .unwrap()
-    }
-}
-
-fn dest(i: &ImportItem) -> &str {
-    i.dest_rel.as_deref().unwrap_or("-")
-}
-
-fn tick(selected: bool) -> ImportEdit {
-    ImportEdit { selected: Some(selected), ..Default::default() }
-}
-
-/// A light with a header of its own per `seq`.
-fn light(object: &str, seq: u32) -> Vec<u8> {
-    let (object, seq) = (format!("'{object}'"), seq.to_string());
-    fits(
-        &[
-            ("IMAGETYP", "'LIGHT'"), ("OBJECT", &object), ("FILTER", "'Ha'"), ASI, ("SEQNUM", &seq),
-            ("DATE-LOC", "'2026-12-12T22:00:00'"),
-        ],
-        seq.len() as u8,
-    )
-}
-
-/// Two bias frames can carry one header: a camera's short exposures inside one second.
-fn bias(pixels: u8) -> Vec<u8> {
-    fits(&[("IMAGETYP", "'BIAS'"), ASI, ("GAIN", "100"), ("DATE-LOC", "'2026-12-12T22:00:00'")], pixels)
-}
 
 // ---- what the capture programs write ----
 
@@ -286,7 +190,7 @@ fn every_frame_of_every_capture_program_is_right_or_asked_about() {
     // The library has something in it already, so "unchanged" means something there too.
     put(&b.library, "lights/m42/keep.txt", b"mine");
 
-    let (card_before, library_before) = (snapshot(&b.card), snapshot(&b.library));
+    let library_before = snapshot(&b.library);
     let run = b.scan();
     let items = b.items(run);
     let expected: Vec<(&str, Expect)> = frames.into_iter().map(|(rel, _, e)| (rel, e)).chain(xisf).collect();
@@ -328,7 +232,7 @@ fn every_frame_of_every_capture_program_is_right_or_asked_about() {
     b.edit(run, &["MaxIm/Bias-001.fit"], tick(true)).unwrap();
     plan::set_options(&b.db.conn(), run, &ImportOptions { time_zone: Some("Asia/Tokyo".into()), ..b.options() }).unwrap();
     plan::recompute(&b.db.conn(), run).unwrap();
-    assert!(card_before == snapshot(&b.card), "the source changed");
+    b.assert_card_untouched();
     assert!(library_before == snapshot(&b.library), "the library changed");
 }
 
@@ -505,7 +409,7 @@ fn an_earlier_import_is_remembered_after_its_catalog_row_is_gone() {
     set("B_1.fits", None, None);
     conn.execute("UPDATE import_runs SET status = 'done' WHERE id = ?1", [first]).unwrap();
 
-    put(&b.card, "B_1.fits", &bias(9));
+    b.change_card(|card| put(card, "B_1.fits", &bias(9)));
     let i = b.items(b.scan());
     assert_eq!(i["L_1.fits"].known, ImportKnown::ImportedBefore);
     assert_eq!(i["L_2.fits"].known, ImportKnown::ImportedBefore);
@@ -789,6 +693,7 @@ fn a_new_scan_deletes_runs_that_copied_nothing_and_no_other() {
     let kept = [run("cancelled", true), run("copying", false), run("interrupted", false), run("done", true)];
     let busy = run("scanning", false);
     let running = HashSet::from([busy]);
+    b.watch_card();
     let new = plan::create_run(&conn, &b.card, &b.options(), &running).unwrap();
 
     let left: Vec<i64> = db::list_runs(&conn, &running).unwrap().iter().map(|r| r.id).collect();
@@ -810,6 +715,7 @@ fn a_new_scan_deletes_runs_that_copied_nothing_and_no_other() {
 fn a_scan_that_ends_early_says_how() {
     let b = Bench::new();
     put(&b.card, "L_1.fits", &light("M31", 1));
+    b.watch_card();
     let conn = b.db.conn();
     let run = plan::create_run(&conn, &b.card, &b.options(), &HashSet::new()).unwrap();
     assert_eq!(plan::scan(&conn, run, &AtomicBool::new(true), &|_| {}).unwrap(), ScanEnd::Cancelled);
@@ -817,7 +723,7 @@ fn a_scan_that_ends_early_says_how() {
     assert_eq!(b.page(run).items_total, 0);
 
     let run = plan::create_run(&conn, &b.card, &b.options(), &HashSet::new()).unwrap();
-    std::fs::remove_dir_all(&b.card).unwrap();
+    b.change_card(|card| std::fs::remove_dir_all(card).unwrap());
     assert!(plan::scan(&conn, run, &AtomicBool::new(false), &|_| {}).is_err());
     let failed = b.page(run).run;
     assert_eq!(failed.status, ImportRunStatus::Failed);
@@ -830,6 +736,7 @@ fn a_scan_that_ends_early_says_how() {
 fn options_can_change_during_the_scan() {
     let b = Bench::new();
     put(&b.card, "L_1.fits", &light("M31", 1));
+    b.watch_card();
     let conn = b.db.conn();
     let run = plan::create_run(&conn, &b.card, &ImportOptions::default(), &HashSet::new()).unwrap();
     let mut options = b.options();
