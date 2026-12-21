@@ -1,4 +1,4 @@
-//! Assembles the 8 frontend type files from the Rust model types.
+//! Assembles the 9 frontend type files from the Rust model types.
 //! Diffed against disk by tests/ts_contract.rs; regenerate with:
 //!   TS_RS_WRITE=1 cargo test -p athenaeum-core --test ts_contract
 //!
@@ -515,5 +515,11 @@ pub fn generated_files() -> Vec<(&'static str, String)> {
             crate::mcp::plans::PlanSelection,
             crate::mcp::plans::PlanAnswer,
         ]))),
+        // The fork's update switch: a value, not a type, so the frontend cannot disagree with core about it.
+        ("fork.ts", format!(
+            "{HEADER}export const UPDATES_ENABLED: boolean = {};\nexport const UPDATES_OFF = {:?};\n",
+            crate::updates::UPDATES_ENABLED,
+            crate::updates::UPDATES_OFF,
+        )),
     ]
 }

@@ -75,6 +75,10 @@ impl Drop for InFlightGuard<'_> {
 /// Cheap refusals BEFORE any download (spec §6.2). Each one is `warn!`-logged
 /// with `path` and becomes the command's `Err`.
 fn early_refusals() -> Result<(), String> {
+    if !updates::UPDATES_ENABLED {
+        tracing::warn!("install_update refused: updates are off in this fork");
+        return Err(updates::UPDATES_OFF.to_string());
+    }
     if cfg!(debug_assertions) {
         tracing::warn!("install_update refused: development build");
         return Err("updates are disabled in development builds".to_string());
@@ -231,8 +235,14 @@ pub fn restart_app(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::plugin_says_newer;
+    use super::{early_refusals, plugin_says_newer};
     use athenaeum_core::updates::version::is_newer;
+
+    /// `install_update` reaches the plugin only past these refusals.
+    #[test]
+    fn install_is_refused_while_updates_are_off() {
+        assert_eq!(early_refusals(), Err(athenaeum_core::updates::UPDATES_OFF.to_string()));
+    }
 
     /// The plugin's answer (through the normalizer) and core's answer (dotted
     /// vs dotted) must agree on every pair — the two "is it newer" decisions

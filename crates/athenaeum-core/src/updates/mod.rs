@@ -14,6 +14,15 @@ use manifest::{Channel, TelemetryPing, UpdateManifest, MANIFEST_BASE_URL};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// The fork's one update switch. Upstream's channel serves upstream's builds, which would replace this one, and the
+/// request itself is upstream's adoption ping, so while this is `false` [`check`] refuses before it reads the catalog or
+/// opens a connection, the desktop refuses to install, and the frontend (`src/types/fork.ts`, generated from here) asks
+/// neither and says so. `docs/fork.md`.
+pub const UPDATES_ENABLED: bool = false;
+/// What the app says while [`UPDATES_ENABLED`] is `false`.
+pub const UPDATES_OFF: &str =
+    "Updates are off in this fork. It never looks for, downloads or installs an Athenaeum release; update it by building a newer version from source.";
+
 pub const DOWNLOAD_PAGE_URL: &str = "https://artfrom.space/releases/download";
 pub const DOCKER_IMAGE: &str = "vsharifov/athenaeum";
 pub const SETTING_CHECK_BETA: &str = "updates.check_beta";
@@ -115,6 +124,10 @@ pub fn whats_new(ctx: &ServiceContext) -> Result<Option<WhatsNew>> {
 }
 
 pub async fn check(ctx: &ServiceContext, host: &HostInfo<'_>) -> Result<UpdateCheck> {
+    if !UPDATES_ENABLED {
+        tracing::warn!("update check refused: updates are off in this fork");
+        anyhow::bail!(UPDATES_OFF);
+    }
     check_at(ctx, host, MANIFEST_BASE_URL).await
 }
 
@@ -320,6 +333,18 @@ mod tests {
         assert_eq!(first.version, env!("CARGO_PKG_VERSION"));
         assert!(whats_new(&ctx).unwrap().is_none(), "second call → None");
         assert_eq!(setting(&ctx, SETTING_LAST_SEEN_VERSION).as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    }
+
+    /// The fork must never ask upstream's server: the refusal comes before the installation id (the ping's payload) is
+    /// even created.
+    #[tokio::test]
+    async fn check_refuses_while_updates_are_off() {
+        assert!(!UPDATES_ENABLED, "this fork never follows upstream's update channel");
+        let (_d, ctx) = ctx();
+        for host in [&DESKTOP_MAC, &WEB] {
+            assert_eq!(check(&ctx, host).await.unwrap_err().to_string(), UPDATES_OFF);
+        }
+        assert_eq!(setting(&ctx, SETTING_INSTALLATION_ID), None);
     }
 
     #[tokio::test]
