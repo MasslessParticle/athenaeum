@@ -63,7 +63,7 @@ mod tests {
             .expect("tauri.conf.json parses");
         // Top-level identifier — NOT the nested capability `identifier`.
         let identifier = conf["identifier"].as_str().expect("top-level identifier");
-        assert_eq!(identifier, "com.vsharifov.athenaeum");
+        assert_eq!(identifier, "com.masslessparticle.athenaeum");
         // Tests normally build with `debug_assertions` (dev profile), where core
         // resolves the `.dev` sibling; `cargo test --release` pins the other arm.
         let expected = if cfg!(debug_assertions) {
@@ -77,7 +77,7 @@ mod tests {
     #[test]
     fn rename_leaf_swaps_only_the_final_component() {
         let out = rename_leaf(PathBuf::from(
-            "/x/Application Support/com.vsharifov.athenaeum",
+            "/x/Application Support/com.masslessparticle.athenaeum",
         ));
         assert_eq!(
             out,

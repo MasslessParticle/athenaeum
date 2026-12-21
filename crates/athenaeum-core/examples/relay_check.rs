@@ -106,7 +106,7 @@ fn is_private(ip: IpAddr) -> bool {
 /// macOS `~/Library/Application Support`, Windows `%APPDATA%` (Roaming), Linux
 /// `$XDG_DATA_HOME` falling back to `~/.local/share`. `--sync-dir` overrides.
 fn default_sync_dir() -> Result<std::path::PathBuf> {
-    const IDENT: &str = "com.vsharifov.athenaeum";
+    const IDENT: &str = "com.masslessparticle.athenaeum";
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var("HOME").context("HOME not set; pass --sync-dir")?;

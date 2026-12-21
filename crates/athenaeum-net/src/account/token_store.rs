@@ -1,7 +1,7 @@
 //! Device-token storage (task B4).
 //!
 //! The hub device token is a bearer credential — it is stored in the OS keychain
-//! (service `com.vsharifov.athenaeum`, account = the hub host so multiple hubs
+//! (service `com.masslessparticle.athenaeum`, account = the hub host so multiple hubs
 //! coexist) and **never** in the catalog DB, logs, or any error message.
 //!
 //! Backend selection:
@@ -37,7 +37,7 @@ pub const KEYCHAIN_COMPILED: bool =
     cfg!(all(feature = "keychain", any(target_os = "macos", target_os = "windows")));
 
 /// Keychain service name shared by all hubs (account = hub host disambiguates).
-pub const KEYRING_SERVICE: &str = "com.vsharifov.athenaeum";
+pub const KEYRING_SERVICE: &str = "com.masslessparticle.athenaeum";
 
 /// How long [`TokenStore::load`] waits on a keychain lookup before falling
 /// back to the 0600 file. A prompt-blocked `SecKeychainFindGenericPassword`

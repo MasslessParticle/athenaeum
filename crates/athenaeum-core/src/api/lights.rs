@@ -3400,7 +3400,7 @@ mod real_data_e2e {
         // ── Locate the real catalog (read-only) ──────────────────────────────
         let db_path = std::env::var("ATHENAEUM_E2E_DB").unwrap_or_else(|_| {
             format!(
-                "{}/Library/Application Support/com.vsharifov.athenaeum/athenaeum.db",
+                "{}/Library/Application Support/com.masslessparticle.athenaeum/athenaeum.db",
                 std::env::var("HOME").unwrap_or_default()
             )
         });

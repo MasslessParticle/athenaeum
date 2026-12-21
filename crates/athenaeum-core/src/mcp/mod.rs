@@ -69,6 +69,12 @@ pub fn mcp_server_name() -> &'static str {
     }
 }
 
+/// The name an assistant's configuration lists this build under: `athenaeum-fork` or `athenaeum-fork-dev`. The normal
+/// Athenaeum on the same computer uses the server name itself, and adding an entry replaces one of the same name.
+pub fn client_entry_name(server_name: &str) -> String {
+    server_name.replacen("athenaeum", "athenaeum-fork", 1)
+}
+
 /// What an answer says it came from; the structured half's `source`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]

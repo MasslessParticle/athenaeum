@@ -160,7 +160,9 @@ async fn off_by_default() {
     let status = rig.host.status();
     assert!(!status.enabled);
     assert_eq!(status.state, "off");
-    assert_eq!(status.server_name, mcp_server_name());
+    // The entry an assistant's configuration gets: never the normal Athenaeum's, which it would replace.
+    assert_eq!(status.server_name, "athenaeum-fork-dev");
+    assert_eq!(super::client_entry_name("athenaeum"), "athenaeum-fork");
     assert!(status.endpoint.is_none() && status.last_error.is_none() && status.blocked_reason.is_none());
     assert!(!rig.host.is_serving());
     assert_ne!(rig.kv().as_deref(), Some("true"));

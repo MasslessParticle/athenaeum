@@ -11,7 +11,7 @@ enabled: boolean,
  */
 state: string, 
 /**
- * `athenaeum` (release) or `athenaeum-dev` (debug build): the name an assistant lists this build under.
+ * `athenaeum-fork` (release) or `athenaeum-fork-dev` (debug build): the name an assistant lists this build under.
  */
 serverName: string, 
 /**

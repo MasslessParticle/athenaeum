@@ -8,9 +8,9 @@ use std::path::PathBuf;
 
 /// The release build's folder name under the platform data directory. Core's `paths::APP_DATA_DIR_NAME_RELEASE` is the
 /// same text (a test pins it).
-const DIR_RELEASE: &str = "com.vsharifov.athenaeum";
+const DIR_RELEASE: &str = "com.masslessparticle.athenaeum";
 /// The debug build's folder name (`paths::APP_DATA_DIR_NAME_DEV` in core).
-const DIR_DEV: &str = "com.vsharifov.athenaeum.dev";
+const DIR_DEV: &str = "com.masslessparticle.athenaeum.dev";
 
 /// The usage line every argument error ends with.
 pub const USAGE: &str = "usage: athenaeum-mcp --build release|dev [--app-data-dir <dir>]";

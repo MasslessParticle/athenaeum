@@ -6,8 +6,8 @@
 
 set -euo pipefail
 
-APP_ID="com.vsharifov.athenaeum"
-APP_PATH="/Applications/Athenaeum.app"
+APP_ID="com.masslessparticle.athenaeum"
+APP_PATH="/Applications/Athenaeum Fork.app"
 DATA_DIR="$HOME/Library/Application Support/$APP_ID"
 CACHE_DIR="$HOME/Library/Caches/$APP_ID"
 

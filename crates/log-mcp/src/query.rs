@@ -356,7 +356,7 @@ fn project_operation(v: &Value) -> Option<OperationSummary> {
 /// of it; log-mcp is an observer and always watches BOTH trees regardless
 /// of its own build profile.
 fn resolve_app_data_dirs() -> Vec<PathBuf> {
-    const IDENTS: [&str; 2] = ["com.vsharifov.athenaeum", "com.vsharifov.athenaeum.dev"];
+    const IDENTS: [&str; 2] = ["com.masslessparticle.athenaeum", "com.masslessparticle.athenaeum.dev"];
     fn root_dir() -> Option<PathBuf> {
         #[cfg(target_os = "windows")]
         {
