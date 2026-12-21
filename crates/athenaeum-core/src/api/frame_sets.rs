@@ -319,6 +319,19 @@ pub fn auto_generate_frame_sets(
     threshold_deg: Option<f64>,
     emitter: &dyn ProgressEmitter,
 ) -> Result<AutoGenerateResult> {
+    auto_generate_frame_sets_among(ctx, _project_id, threshold_deg, None, emitter)
+}
+
+/// [`auto_generate_frame_sets`], limited to the frames of `only` when it is given: every other loose light
+/// stays loose, and only the rows of these frames in `excluded_frames` are replaced. The counts of the
+/// result are over these frames too. `None` is the whole catalog.
+pub(crate) fn auto_generate_frame_sets_among(
+    ctx: &ServiceContext,
+    _project_id: Option<i64>,
+    threshold_deg: Option<f64>,
+    only: Option<&[i64]>,
+    emitter: &dyn ProgressEmitter,
+) -> Result<AutoGenerateResult> {
     let db = ctx
         .db
         .get()
@@ -333,7 +346,15 @@ pub fn auto_generate_frame_sets(
     };
 
     // Fetch all LIGHT frames
-    let all_frames = db::get_light_frames_for_project(&conn, _project_id.unwrap_or(1))?;
+    let mut all_frames = db::get_light_frames_for_project(&conn, _project_id.unwrap_or(1))?;
+    if let Some(ids) = only {
+        let wanted: HashSet<i64> = ids.iter().copied().collect();
+        all_frames.retain(|(_, frame)| frame.id.is_some_and(|id| wanted.contains(&id)));
+        // Ahead of the early return below: a frame that joined a set since its last run is no longer excluded.
+        db::exec_in_chunks(&conn, ids, |list| {
+            format!("DELETE FROM excluded_frames WHERE file_id IN (SELECT file_id FROM frames WHERE id IN ({list}))")
+        })?;
+    }
 
     // Get all frame IDs that are already in any set
     let existing_member_ids = db::get_all_frames_set_member_ids(&conn)?;
@@ -369,7 +390,9 @@ pub fn auto_generate_frame_sets(
     let (clusters, excluded) = crate::clustering::auto_generate_frame_sets(frames, threshold_deg)?;
 
     // Persist excluded frames to DB (clear old, insert new)
-    db::clear_excluded_frames(&conn)?;
+    if only.is_none() {
+        db::clear_excluded_frames(&conn)?;
+    }
     if !excluded.is_empty() {
         db::insert_excluded_frames(&conn, &excluded)?;
     }
@@ -2059,6 +2082,91 @@ mod tests {
         assert_eq!(second.sets_created, 0);
         assert_eq!(second.frames_clustered, 0);
         assert_eq!(second.frames_already_in_sets, 2);
+    }
+
+    fn excluded_file_ids(ctx: &ServiceContext) -> Vec<i64> {
+        let conn = ctx.db.get().unwrap().conn();
+        let mut stmt = conn.prepare("SELECT file_id FROM excluded_frames ORDER BY file_id").unwrap();
+        let ids = stmt.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        ids
+    }
+
+    /// Limited to given frames, grouping leaves the other loose lights and their exclusion rows alone, replaces the
+    /// given frames' own rows, and still derives nights and sessions; the unlimited call then takes the rest.
+    #[test]
+    fn limited_grouping_touches_only_the_given_frames() {
+        let (_tmp, ctx) = test_ctx();
+        {
+            let conn = ctx.db.get().unwrap().conn();
+            // Given: two nights of one pointing, and one frame without coordinates.
+            insert_light(&conn, 1, "M31", "2026-03-05T22:10:00+00:00", Some(10.00), Some(41.00));
+            insert_light(&conn, 2, "M31", "2026-03-07T22:10:00+00:00", Some(10.01), Some(41.01));
+            insert_light(&conn, 3, "NoCoords", "2026-03-05T22:30:00+00:00", None, None);
+            // Not given: the same pointing, and one without coordinates.
+            insert_light(&conn, 4, "M31", "2026-03-05T22:20:00+00:00", Some(10.02), Some(41.02));
+            insert_light(&conn, 5, "NoCoords", "2026-03-05T22:40:00+00:00", None, None);
+            conn.execute(
+                "INSERT INTO excluded_frames (file_id, reason) VALUES (1, 'old'), (3, 'old'), (5, 'kept')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let run = |ids: &[i64]| {
+            auto_generate_frame_sets_among(&ctx, None, None, Some(ids), &NullEmitter).expect("limited")
+        };
+        assert_eq!(run(&[]).sets_created, 0);
+        assert_eq!(excluded_file_ids(&ctx), [1, 3, 5], "an empty list touches nothing");
+
+        let result = run(&[1, 2, 3]);
+        assert_eq!((result.sets_created, result.frames_clustered, result.frames_excluded), (1, 2, 1));
+        assert_eq!(result.frames_already_in_sets, 0);
+        assert_eq!(excluded_file_ids(&ctx), [3, 5]);
+        {
+            let conn = ctx.db.get().unwrap().conn();
+            assert_eq!(count(&conn, "SELECT COUNT(*) FROM excluded_frames WHERE reason = 'kept' AND file_id = 5"), 1);
+            assert_eq!(count(&conn, "SELECT COUNT(*) FROM excluded_frames WHERE reason = 'old'"), 0);
+            assert_eq!(count(&conn, "SELECT COUNT(*) FROM session_members WHERE frame_id = 4"), 0);
+            assert_eq!(count(&conn, "SELECT COUNT(*) FROM imaging_nights"), 2);
+            assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 2);
+            // Both lights are members now; a stale exclusion row of a member goes with the next run.
+            conn.execute("INSERT INTO excluded_frames (file_id, reason) VALUES (2, 'stale')", []).unwrap();
+        }
+        let again = run(&[1, 2]);
+        assert_eq!((again.sets_created, again.frames_already_in_sets), (0, 2));
+        assert_eq!(excluded_file_ids(&ctx), [3, 5]);
+
+        let whole = auto_generate_frame_sets(&ctx, None, None, &NullEmitter).expect("unlimited");
+        assert_eq!((whole.sets_created, whole.frames_clustered, whole.frames_excluded), (1, 1, 2));
+        assert_eq!(whole.frames_already_in_sets, 2);
+        assert_eq!(excluded_file_ids(&ctx), [3, 5]);
+        let conn = ctx.db.get().unwrap().conn();
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM excluded_frames WHERE reason = 'kept'"),
+            0,
+            "the unlimited call rewrites the whole list"
+        );
+    }
+
+    #[test]
+    fn limited_grouping_takes_more_frames_than_the_variable_limit() {
+        const N: i64 = 1_500;
+        let (_tmp, ctx) = test_ctx_with_lowered_variable_limit();
+        {
+            let conn = ctx.db.get().unwrap().conn();
+            conn.execute_batch("BEGIN").unwrap();
+            let start = chrono::DateTime::parse_from_rfc3339("2026-03-05T20:00:00+00:00").unwrap();
+            for id in 1..=N + 1 {
+                let at = start + chrono::Duration::minutes(id);
+                insert_light(&conn, id, "M31", &at.to_rfc3339(), Some(10.0), Some(41.0));
+                conn.execute("INSERT INTO excluded_frames (file_id, reason) VALUES (?1, 'old')", [id]).unwrap();
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        }
+        let ids: Vec<i64> = (1..=N).collect();
+        let result = auto_generate_frame_sets_among(&ctx, None, None, Some(&ids), &NullEmitter).expect("limited");
+        assert_eq!((result.sets_created, result.frames_clustered), (1, N as usize));
+        assert_eq!(excluded_file_ids(&ctx), [N + 1]);
     }
 
     /// Spec §6.1 (F5): flips `calibrated_externally`/`attested_at`, refuses a
