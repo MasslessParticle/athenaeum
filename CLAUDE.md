@@ -68,6 +68,7 @@ DB lives in OS app-data dir for desktop; `/data` (or `$ATHENAEUM_DB_PATH`) in Do
 
 | Subsystem | Reference |
 | ---- | ---- |
+| This fork: what differs from upstream, merging upstream, running it on Windows | `docs/fork.md` |
 | How we work: tracker, task flow, checks, machines, documentation layers | `docs/process.md` |
 | Architecture: module map, Tauri command count, adding a command | `docs/architecture/commands.md` |
 | Frontend conventions · Settings page contract | `docs/frontend/conventions.md` · `docs/settings/README.md` |
