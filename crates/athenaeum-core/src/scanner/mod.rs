@@ -21,6 +21,12 @@ use std::sync::{Arc, Mutex};
 use crate::events::{ProgressEmitter, emit_event};
 use walkdir::WalkDir;
 
+// Import's catalog step is the caller; both allowances go with its first call.
+#[allow(dead_code)]
+mod listed;
+#[allow(unused_imports)]
+pub(crate) use listed::{scan_listed_files, FrameCorrection, ListedFile, ListedRow, ListedScan};
+
 /// The frame file extensions both walkers take (lower-case) — also the only
 /// unknown files the collab storage engine tries to re-adopt or lists under
 /// "Other files".
@@ -1532,6 +1538,7 @@ fn write_reparse_rows(
     Ok(())
 }
 
+#[derive(Default)]
 pub struct ScanResult {
     pub files_found: usize,
     pub files_processed: usize,
@@ -1862,6 +1869,23 @@ pub(crate) fn scan_files_parallel_to_depth<E: ProgressEmitter>(
     tracing::info!(count = files.len(), stage = "discovery", "file discovery complete");
     tracing::debug!(count = zips.len(), stage = "discovery", "zip files found");
 
+    catalog_found_files(root_path, root_id, conn, emitter, cancel_flag, unique_camera, rules, files, zips, result)
+}
+
+/// Everything a scan does with the files it found, up to (not including) the zip pass. `result` carries the
+/// count of `files`. Shared by the walk above and by [`scan_listed_files`], which walks nothing.
+fn catalog_found_files<E: ProgressEmitter>(
+    root_path: &Path,
+    root_id: i64,
+    conn: &Connection,
+    emitter: &E,
+    cancel_flag: Arc<AtomicBool>,
+    unique_camera: bool,
+    rules: &HeaderFallbackConfig,
+    files: Vec<PathBuf>,
+    zips: Vec<PathBuf>,
+    mut result: ScanResult,
+) -> ParallelScan {
     // Check for cancellation before proceeding
     if cancel_flag.load(Ordering::SeqCst) {
         result.cancelled = true;
