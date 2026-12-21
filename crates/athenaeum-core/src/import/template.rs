@@ -298,15 +298,17 @@ fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
-/// The name of the `n`th file wanting this name: `L_001.fits`, `L_001_2.fits`, …
+/// The name of the `n`th file wanting this name: `L_001.fits`, `L_001_2.fits`, … A name already as long as a name can be
+/// gives up its last characters for the number.
 pub fn numbered(name: &str, n: usize) -> String {
     if n < 2 {
         return name.to_string();
     }
-    match split_extension(name) {
-        (stem, "") => format!("{stem}_{n}"),
-        (stem, ext) => format!("{stem}_{n}.{ext}"),
-    }
+    let (stem, end) = match split_extension(name) {
+        (stem, "") => (stem, format!("_{n}")),
+        (stem, ext) => (stem, format!("_{n}.{ext}")),
+    };
+    format!("{}{end}", cut(stem, usize::MAX, MAX_FILE_NAME_BYTES.saturating_sub(end.len())))
 }
 
 /// The spelling names are compared by: case and Unicode form do not tell two names apart, on any platform.
@@ -493,6 +495,10 @@ mod tests {
         assert_eq!(numbered("L_001.fits", 1), "L_001.fits");
         assert_eq!(numbered("L_001.fits", 2), "L_001_2.fits");
         assert_eq!(numbered("a.b.xisf", 3), "a.b_3.xisf");
+        // 255 bytes is the limit, and a character is never cut in two.
+        let long = format!("{}.fits", "é".repeat(125));
+        assert_eq!(long.len(), 255);
+        assert_eq!(numbered(&long, 12), format!("{}_12.fits", "é".repeat(123)));
         assert_eq!(fold("Cafe\u{301} HA"), fold("CAF\u{c9} ha"));
         assert_ne!(fold("M31"), fold("M33"));
     }
