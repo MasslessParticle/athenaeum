@@ -216,6 +216,7 @@ pub struct ImportSummary {
     pub skipped_unticked: i64,
     pub skipped_review: i64,
     pub failed: i64,
+    /// Size of the copied files, adopted ones included.
     pub bytes: i64,
     pub second_copied: i64,
     pub second_failed: i64,
@@ -245,6 +246,21 @@ pub struct ImportRun {
     /// `null` when the computer's zone cannot be read; frames without `DATE-LOC` then need a zone.
     pub computer_time_zone: Option<String>,
     pub counts: ImportCounts,
+}
+
+/// The `import-progress` event. Files and bytes count the whole run, what an earlier start of it copied included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportProgress {
+    pub run_id: i64,
+    pub phase: ImportRunStatus,
+    /// Files done, failed ones included.
+    pub current: i64,
+    pub total: i64,
+    pub bytes_done: i64,
+    pub bytes_total: i64,
+    /// Relative to the source.
+    pub current_file: String,
 }
 
 /// One frame of the source. The `skip` fields are row columns the screen has no use for.

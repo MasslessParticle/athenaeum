@@ -202,11 +202,74 @@ pub fn set_options(conn: &Connection, run_id: i64, options: &ImportOptions) -> R
 /// Plan a `ready` run again with what is on disk now.
 pub fn recompute(conn: &Connection, run_id: i64) -> Result<(), ApiError> {
     let _planning = planning();
+    replan(conn, run_id)
+}
+
+/// [`recompute`], with the planning lock held by the caller.
+fn replan(conn: &Connection, run_id: i64) -> Result<(), ApiError> {
     let options = editable(conn, run_id)?;
     let mut items = db::load_items(conn, run_id)?;
     let before = items.clone();
     arrange(&mut items, &options, Pass::AfterEdit)?;
     store_changes(conn, run_id, &before, &items)
+}
+
+/// Take a `ready` run from review to copying: plan it once more with what is on disk now, and refuse with the reasons
+/// when something stands in the way. No edit can come between the check and the change of status.
+pub(super) fn begin_copy(conn: &Connection, run_id: i64) -> Result<(), ApiError> {
+    let _planning = planning();
+    replan(conn, run_id)?;
+    refuse_blocked(conn, run_id)?;
+    if !db::begin_copying(conn, run_id, &[ImportRunStatus::Ready])? {
+        return Err(ApiError::Conflict("This import has already started".into()));
+    }
+    Ok(())
+}
+
+/// Take a run that stopped part-way back to copying; with `retry_failed`, also a finished one with failed files. Its
+/// plan stays the one it started with. The caller has made sure that no worker is on the run.
+pub(super) fn resume_copy(conn: &Connection, run_id: i64, retry_failed: bool) -> Result<(), ApiError> {
+    use ImportRunStatus::*;
+    let _planning = planning();
+    let stored = db::stored_status(conn, run_id)?.ok_or_else(|| no_such_import(run_id))?;
+    let failed = db::counts(conn, run_id)?.failed;
+    match stored {
+        Interrupted | Copying | Cataloging | FollowingUp => {}
+        Done | Failed if retry_failed && failed > 0 => {}
+        Scanning => {
+            return Err(ApiError::Conflict("The source was not read to its end. Read it again.".into()));
+        }
+        Ready => return Err(ApiError::Conflict("This import has not started yet".into())),
+        Done | Cancelled | Failed => return Err(ApiError::Conflict("This import has ended".into())),
+    }
+    let tx = SavepointGuard::new(conn, "import_resume")?;
+    if retry_failed {
+        db::retry_failed(conn, run_id)?;
+    }
+    // With every file copied neither the card nor free space is needed any more.
+    if db::count_uncopied(conn, run_id)? > 0 {
+        refuse_blocked(conn, run_id)?;
+    }
+    db::begin_copying(conn, run_id, &[stored])?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn refuse_blocked(conn: &Connection, run_id: i64) -> Result<(), ApiError> {
+    let run = db::get_run(conn, run_id, &HashSet::new())?.ok_or_else(|| no_such_import(run_id))?;
+    let (library, second) = roots(&run);
+    let space = space(&db::selected_destinations(conn, run_id)?, library, second);
+    let blockers = start_blockers(conn, &run, &space)?;
+    if blockers.is_empty() {
+        return Ok(());
+    }
+    tracing::warn!(run_id, reasons = %blockers.join(" "), "import cannot start");
+    Err(ApiError::Invalid(blockers.join(" ")))
+}
+
+/// The library and the second copy of a run.
+fn roots(run: &ImportRun) -> (Option<&Path>, Option<&Path>) {
+    (run.options.library_path.as_deref().map(Path::new), run.options.second_copy_path.as_deref().map(Path::new))
 }
 
 /// Options as they are stored: templates and zone checked, blank paths absent, existing folders in the spelling scan
@@ -518,8 +581,7 @@ pub fn page(
     let run = db::get_run(conn, run_id, running)?.ok_or_else(|| no_such_import(run_id))?;
     let (items, items_total) = db::page_items(conn, run_id, group_id, offset, limit.min(MAX_PAGE))?;
     let destinations = db::selected_destinations(conn, run_id)?;
-    let library = run.options.library_path.as_deref().map(Path::new);
-    let second = run.options.second_copy_path.as_deref().map(Path::new);
+    let (library, second) = roots(&run);
     let folders = folder_tree(&destinations, library);
     let space = space(&destinations, library, second);
     let blockers = blockers(conn, &run, &space)?;
@@ -609,7 +671,11 @@ fn existing_part(path: &Path) -> Option<&Path> {
     nearest_existing_dir(path, path.ancestors().last()?)
 }
 
-fn free_at(path: &Path) -> Option<i64> {
+pub(super) fn free_at(path: &Path) -> Option<i64> {
+    #[cfg(test)]
+    if let Some(told) = tests::FREE.with(|f| f.get()) {
+        return told;
+    }
     free_bytes(existing_part(path)?).map(|b| i64::try_from(b).unwrap_or(i64::MAX))
 }
 
@@ -656,7 +722,7 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// `inner` is `outer` or below it, compared without case where the file system does.
-fn is_within(inner: &Path, outer: &Path) -> bool {
+pub(super) fn is_within(inner: &Path, outer: &Path) -> bool {
     let spelled = |p: &Path| {
         let p = resolved(p);
         if cfg!(any(windows, target_os = "macos")) {
@@ -675,10 +741,13 @@ fn overlap(a: &Path, b: &Path) -> bool {
 /// Why Import cannot start, in the user's words. Empty for a run that is past its review.
 fn blockers(conn: &Connection, run: &ImportRun, space: &ImportSpace) -> Result<Vec<String>, ApiError> {
     match run.status {
-        ImportRunStatus::Ready => {}
-        ImportRunStatus::Scanning => return Ok(vec!["The source is still being read.".into()]),
-        _ => return Ok(Vec::new()),
+        ImportRunStatus::Ready => start_blockers(conn, run, space),
+        ImportRunStatus::Scanning => Ok(vec!["The source is still being read.".into()]),
+        _ => Ok(Vec::new()),
     }
+}
+
+fn start_blockers(conn: &Connection, run: &ImportRun, space: &ImportSpace) -> Result<Vec<String>, ApiError> {
     let mut out = Vec::new();
     let source = Path::new(&run.source_path);
     if !source.is_dir() {
@@ -704,9 +773,25 @@ fn blockers(conn: &Connection, run: &ImportRun, space: &ImportSpace) -> Result<V
         }
     }
     if !space.ok {
-        out.push("There is not enough free space for the ticked frames.".into());
+        out.push(no_room(space));
     }
     Ok(out)
+}
+
+fn no_room(space: &ImportSpace) -> String {
+    let side = |place: &str, required: i64, free: Option<i64>| {
+        let free = free.map_or("an unknown amount".into(), human_bytes);
+        format!("the {place} needs {} and has {free}", human_bytes(required))
+    };
+    let mut sides = vec![side("library", space.required_bytes, space.free_bytes)];
+    if let Some(required) = space.second_required_bytes {
+        sides.push(side("second copy", required, space.second_free_bytes));
+    }
+    format!("There is not enough free space for the ticked frames: {}.", sides.join(", "))
+}
+
+pub(super) fn human_bytes(bytes: i64) -> String {
+    crate::export::data_collector::format_bytes_human(bytes.max(0) as u64)
 }
 
 fn library_blockers(conn: &Connection, library: &str, source: &Path) -> Result<Vec<String>, ApiError> {
@@ -737,8 +822,13 @@ fn library_blockers(conn: &Connection, library: &str, source: &Path) -> Result<V
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    thread_local! {
+        /// What [`free_at`] answers on this thread instead of asking the drive.
+        pub(in crate::import) static FREE: std::cell::Cell<Option<Option<i64>>> = const { std::cell::Cell::new(None) };
+    }
 
     #[test]
     fn free_space_is_judged_per_volume() {

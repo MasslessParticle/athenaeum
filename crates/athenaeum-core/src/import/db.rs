@@ -447,6 +447,162 @@ pub fn get_item(conn: &Connection, run_id: i64, item_id: i64) -> Result<Option<I
         .optional()?)
 }
 
+// ---- the copy: each change is committed as it happens ----
+
+/// The run is being copied from here on. `false` when its status is not one of `from` any more.
+pub fn begin_copying(conn: &Connection, run_id: i64, from: &[ImportRunStatus]) -> Result<bool> {
+    let from: Vec<&str> = from.iter().map(|s| s.as_str()).collect();
+    let changed = conn.execute(
+        "UPDATE import_runs SET status = 'copying', error = NULL, started_at = COALESCE(started_at, ?2), finished_at = NULL
+         WHERE id = ?1 AND status IN (SELECT value FROM json_each(?3))",
+        params![run_id, now(), json_list(&from)],
+    )?;
+    Ok(changed == 1)
+}
+
+/// The run has stopped: `interrupted` (no finish time, it can go on) or one of the ends.
+pub fn end_run(conn: &Connection, run_id: i64, status: ImportRunStatus, error: Option<&str>) -> Result<()> {
+    let finished = (status != ImportRunStatus::Interrupted).then(now);
+    conn.execute(
+        "UPDATE import_runs SET status = ?2, error = ?3, finished_at = ?4 WHERE id = ?1",
+        params![run_id, status, error, finished],
+    )?;
+    Ok(())
+}
+
+/// Items the source is still needed for.
+pub fn count_uncopied(conn: &Connection, run_id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM import_items
+         WHERE run_id = ?1 AND selected = 1 AND copy_status IN ('pending', 'copying')",
+        [run_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Give every failed item another chance.
+pub fn retry_failed(conn: &Connection, run_id: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE import_items SET copy_status = 'pending', error = NULL, updated_at = ?2
+         WHERE run_id = ?1 AND copy_status = 'failed'",
+        params![run_id, now()],
+    )?)
+}
+
+/// `pending` again or `copying`: nothing about the item is proven.
+pub fn set_unproven(conn: &Connection, item_id: i64, status: ImportCopyStatus) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET copy_status = ?2, full_hash = NULL, error = NULL, updated_at = ?3 WHERE id = ?1",
+        params![item_id, status, now()],
+    )?;
+    Ok(())
+}
+
+pub fn set_failed(conn: &Connection, item_id: i64, error: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET copy_status = 'failed', full_hash = NULL, error = ?2, updated_at = ?3 WHERE id = ?1",
+        params![item_id, error, now()],
+    )?;
+    Ok(())
+}
+
+/// The temp file holds the source's bytes. `dest_rel` is the name it will ask for.
+pub fn set_verified(
+    conn: &Connection,
+    item_id: i64,
+    full_hash: &str,
+    sample_hash: Option<&str>,
+    dest_rel: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET copy_status = 'verified', full_hash = ?2, sample_hash = COALESCE(?3, sample_hash),
+            dest_rel = ?4, updated_at = ?5 WHERE id = ?1",
+        params![item_id, full_hash, sample_hash, dest_rel, now()],
+    )?;
+    Ok(())
+}
+
+/// The name was taken; the next one asked for. Stored before it is used, so that a crash leaves no file whose name
+/// nobody knows.
+pub fn set_destination(conn: &Connection, item_id: i64, dest_rel: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET dest_rel = ?2, updated_at = ?3 WHERE id = ?1",
+        params![item_id, dest_rel, now()],
+    )?;
+    Ok(())
+}
+
+/// The library holds the item's bytes at `dest_rel`. An adopted file, one that was there already, is counted in the
+/// run's summary at once: no column of the item tells the two apart.
+pub fn set_placed(
+    conn: &Connection,
+    run_id: i64,
+    item_id: i64,
+    full_hash: &str,
+    sample_hash: Option<&str>,
+    dest_rel: &str,
+    adopted: bool,
+) -> Result<()> {
+    let tx = SavepointGuard::new(conn, "import_set_placed")?;
+    conn.execute(
+        "UPDATE import_items SET copy_status = 'placed', full_hash = ?2, sample_hash = COALESCE(?3, sample_hash),
+            dest_rel = ?4, error = NULL, updated_at = ?5 WHERE id = ?1",
+        params![item_id, full_hash, sample_hash, dest_rel, now()],
+    )?;
+    if adopted {
+        conn.execute(
+            "UPDATE import_runs SET summary = json_set(COALESCE(summary, '{}'), '$.adopted',
+                COALESCE(json_extract(summary, '$.adopted'), 0) + 1) WHERE id = ?1",
+            [run_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Bring the copy's half of the run's summary up to date; the rest of it is left as it is.
+pub fn store_copy_summary(conn: &Connection, run_id: i64) -> Result<ImportSummary> {
+    let (stored, second_copy): (Option<String>, bool) = conn.query_row(
+        "SELECT summary, second_copy_path IS NOT NULL FROM import_runs WHERE id = ?1",
+        [run_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut summary: ImportSummary = match stored {
+        Some(json) => serde_json::from_str(&json).context("the stored summary of the import does not decode")?,
+        None => ImportSummary::default(),
+    };
+    let selected: i64 = conn.query_row(
+        &format!(
+            "SELECT COALESCE(SUM(selected), 0), COALESCE(SUM({COPIED}), 0), COALESCE(SUM(CASE WHEN {COPIED} THEN size END), 0),
+                    COALESCE(SUM(copy_status = 'failed'), 0),
+                    COALESCE(SUM(selected = 0 AND {SECTION} = 'known'), 0),
+                    COALESCE(SUM(selected = 0 AND {SECTION} = 'review'), 0),
+                    COALESCE(SUM(selected = 0 AND {SECTION} = 'new'), 0),
+                    COALESCE(SUM(second_status = 'placed'), 0), COALESCE(SUM(second_status = 'failed'), 0)
+             FROM import_items WHERE run_id = ?1"
+        ),
+        [run_id],
+        |r| {
+            summary.copied = r.get(1)?;
+            summary.bytes = r.get(2)?;
+            summary.failed = r.get(3)?;
+            summary.skipped_known = r.get(4)?;
+            summary.skipped_review = r.get(5)?;
+            summary.skipped_unticked = r.get(6)?;
+            summary.second_copied = r.get(7)?;
+            summary.second_failed = r.get(8)?;
+            r.get(0)
+        },
+    )?;
+    summary.adopted = summary.adopted.min(summary.copied);
+    summary.all_verified = summary.copied == selected && (!second_copy || summary.second_copied == selected);
+    conn.execute(
+        "UPDATE import_runs SET summary = ?2 WHERE id = ?1",
+        params![run_id, serde_json::to_string(&summary)?],
+    )?;
+    Ok(summary)
+}
+
 // ---- groups and pages ----
 
 /// What an [`ImportGroup`] is keyed by. Its id is this as JSON: any target name survives the round trip, and an id stays
