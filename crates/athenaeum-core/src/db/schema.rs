@@ -3506,6 +3506,8 @@ pub fn init_db(conn: &Connection) -> Result<()> {
         );
     }
 
+    crate::import::db::create_tables(conn)?;
+
     Ok(())
 }
 

@@ -824,7 +824,7 @@ pub struct CalibrationMetadataEdits {
 ///   - JSON key absent       → outer `None`        (no edit)
 ///   - JSON `{ key: null }`  → `Some(None)`        (clear to NULL)
 ///   - JSON `{ key: value }` → `Some(Some(value))` (set)
-fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
     D: serde::Deserializer<'de>,

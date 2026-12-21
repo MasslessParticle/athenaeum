@@ -153,7 +153,7 @@ const APP_TEMP_DIRS: [&str; 2] = [".athenaeum_staging", ".athenaeum_restore_temp
 /// `walkdir` `filter_entry` predicate: true for an app-owned directory (`.athenaeum`, the
 /// staging or the restore temp directory) below the walk root, which is then skipped with
 /// everything under it.
-fn is_app_metadata_dir(entry: &walkdir::DirEntry) -> bool {
+pub(crate) fn is_app_metadata_dir(entry: &walkdir::DirEntry) -> bool {
     entry.depth() > 0
         && entry.file_type().is_dir()
         && (entry.file_name() == APP_METADATA_DIR || APP_TEMP_DIRS.iter().any(|d| entry.file_name() == *d))
