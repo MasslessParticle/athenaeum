@@ -55,6 +55,18 @@ let sourceKey: string | null = null;
 const registrations = new Map<string, Set<Registration>>();
 const dispatchers = new Map<string, (e: MessageEvent) => void>();
 
+// The browser reconnects a dropped stream by itself, but gives up for good
+// (readyState CLOSED) on any answer other than 200: a proxy's 502 while the
+// server restarts, a 401. Then we open a new one after a wait. 1 s, because a
+// restart takes seconds; doubled per failed try up to 30 s, because a tab left
+// open on a stopped server should cost next to nothing, and half a minute is
+// still a short wait once the server is back.
+const REOPEN_MIN_MS = 1_000;
+const REOPEN_MAX_MS = 30_000;
+/** The next wait; above the minimum only between a failure and an open. */
+let reopenDelayMs = REOPEN_MIN_MS;
+let reopenTimer: ReturnType<typeof setTimeout> | undefined;
+
 function eventsUrl(): string {
   return apiKey
     ? `${BASE_URL}/api/events?api_key=${encodeURIComponent(apiKey)}`
@@ -91,17 +103,39 @@ function attachDispatcher(event: string): void {
   sharedSource.addEventListener(event, dispatcher);
 }
 
-/** (Re)create the shared connection if absent or built with a stale key,
- * re-attaching a dispatcher for every registered event name. */
+/** (Re)create the shared connection if absent or built with a stale key.
+ * A closed source waiting for its reopen counts as present, so a new
+ * listener does not cut the wait short. */
 function ensureSource(): void {
   if (sharedSource && sourceKey === apiKey) return;
-  if (sharedSource) {
-    sharedSource.close();
-    sharedSource = null;
-  }
+  reopenDelayMs = REOPEN_MIN_MS;
+  openSource();
+}
+
+/** Replace the shared connection with a new one, re-attaching a dispatcher
+ * for every registered event name. */
+function openSource(): void {
+  clearTimeout(reopenTimer);
+  sharedSource?.close();
   dispatchers.clear();
-  sharedSource = new EventSource(eventsUrl());
+  const source = new EventSource(eventsUrl());
+  sharedSource = source;
   sourceKey = apiKey;
+  source.addEventListener('open', () => {
+    if (source !== sharedSource || reopenDelayMs === REOPEN_MIN_MS) return;
+    reopenDelayMs = REOPEN_MIN_MS;
+    console.info('[sse] event stream is open again');
+  });
+  source.addEventListener('error', () => {
+    // CONNECTING: the browser is already retrying.
+    if (source !== sharedSource || source.readyState !== EventSource.CLOSED) return;
+    if (reopenDelayMs === REOPEN_MIN_MS) {
+      // Once per outage, not per try.
+      console.warn('[sse] event stream closed after an error; retrying until it opens');
+    }
+    reopenTimer = setTimeout(openSource, reopenDelayMs);
+    reopenDelayMs = Math.min(reopenDelayMs * 2, REOPEN_MAX_MS);
+  });
   for (const event of registrations.keys()) {
     attachDispatcher(event);
   }
@@ -109,6 +143,7 @@ function ensureSource(): void {
 
 function teardownIfIdle(): void {
   if (registrations.size > 0 || !sharedSource) return;
+  clearTimeout(reopenTimer);
   sharedSource.close();
   sharedSource = null;
   sourceKey = null;
