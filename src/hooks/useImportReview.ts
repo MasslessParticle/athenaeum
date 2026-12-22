@@ -13,8 +13,6 @@ export function useImportReview(run: ImportRun | null) {
   const [view, setView] = useState<PlanView>(EMPTY_VIEW);
   const [knownOpen, setKnownOpen] = useState(false);
   const [correcting, setCorrecting] = useState(false);
-  /** The user ticked or corrected something in this plan. */
-  const [edited, setEdited] = useState(false);
   /** The frame in the details, kept when its group closes or it moves to a closed one. */
   const [kept, setKept] = useState<{ item: ImportItem; groupId: string } | null>(null);
   const pagesRef = useRef<Map<string, GroupPage>>(new Map());
@@ -26,7 +24,6 @@ export function useImportReview(run: ImportRun | null) {
     }));
     if (change.kind !== 'edit') return;
     const { target, edit } = change;
-    setEdited(true);
     setKept((k) => {
       const touched = k && ('groupId' in target ? target.groupId === k.groupId : target.itemIds.includes(k.item.id));
       return k && touched ? { ...k, item: withEdit(k.item, edit) } : k;
@@ -40,7 +37,7 @@ export function useImportReview(run: ImportRun | null) {
   const { pages, goTo, retry } = useImportPages(runId, openIds, plan.version);
   pagesRef.current = pages;
 
-  useEffect(() => { setView(EMPTY_VIEW); setKept(null); setKnownOpen(false); setCorrecting(false); setEdited(false); }, [runId]);
+  useEffect(() => { setView(EMPTY_VIEW); setKept(null); setKnownOpen(false); setCorrecting(false); }, [runId]);
 
   /** Every row that can be selected, top to bottom. */
   const rows = useMemo<RowRef[]>(() => shownGroups.flatMap((g) => [
@@ -94,7 +91,7 @@ export function useImportReview(run: ImportRun | null) {
   return {
     plan, groups, knownOpen, setKnownOpen, view, rows, pages, goTo, retry, detail, selection,
     isOpen: (g: ImportGroup) => isOpen(view, g),
-    edited, correcting, setCorrecting, correct,
+    correcting, setCorrecting, correct,
     select, clear, setOpen, groupTick, tickGroup, itemTick, tickItem, editItems, editSelection,
   };
 }

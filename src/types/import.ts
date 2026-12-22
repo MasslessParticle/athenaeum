@@ -71,7 +71,12 @@ otherFiles: { [key in string]: number }, sourceErrors: Array<ImportSourceError>,
 /**
  * `null` when the computer's zone cannot be read; frames without `DATE-LOC` then need a zone.
  */
-computerTimeZone: string | null, counts: ImportCounts, };
+computerTimeZone: string | null, counts: ImportCounts, 
+/**
+ * The user ticked, unticked or corrected frames of this plan, and reading a folder would drop that. Only a `ready`
+ * run can say so.
+ */
+edited: boolean, };
 
 export type ImportItem = { id: number, sourcePath: string, relPath: string, fileName: string, size: number, 
 /**

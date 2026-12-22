@@ -673,6 +673,34 @@ fn what_stands_in_the_way_is_said() {
 
 // ---- runs ----
 
+/// What the page asks about before a new read replaces the plan.
+#[test]
+fn a_plan_says_whether_the_user_changed_it() {
+    let b = Bench::new();
+    put(&b.card, "L_1.fits", &light("M31", 1));
+    put(&b.card, "Flats/x_1.fits", &light("M31", 2));
+    let run = b.scan();
+    let edited = || {
+        let none = HashSet::new();
+        let one = db::get_run(&b.db.conn(), run, &none).unwrap().unwrap().edited;
+        assert_eq!(db::list_runs(&b.db.conn(), &none).unwrap()[0].edited, one);
+        one
+    };
+    assert!(!edited(), "a frame in review was not touched by the user");
+    let filter = |f: Option<&str>| ImportEdit { filter: Some(f.map(Into::into)), ..Default::default() };
+    b.edit(run, &["L_1.fits"], tick(false)).unwrap();
+    assert!(edited());
+    b.edit(run, &["L_1.fits"], ImportEdit { selected: Some(true), ..filter(Some("OIII")) }).unwrap();
+    assert!(edited());
+    b.db.conn().execute("UPDATE import_items SET reviewed = 0", []).unwrap();
+    b.edit(run, &["L_1.fits"], filter(None)).unwrap();
+    assert!(!edited(), "the correction was put back");
+    b.edit(run, &["Flats/x_1.fits"], ImportEdit { frame_type: Some(Some(ImageType::Flat)), ..Default::default() }).unwrap();
+    assert!(edited());
+    b.db.conn().execute("UPDATE import_runs SET status = 'done' WHERE id = ?1", [run]).unwrap();
+    assert!(!edited(), "a new read leaves a run that ended alone");
+}
+
 #[test]
 fn a_new_scan_deletes_runs_that_copied_nothing_and_no_other() {
     let b = Bench::new();

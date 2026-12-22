@@ -149,11 +149,11 @@ export function importHandlers(emit) {
   });
   const NONE = { found: 0, selected: 0, known: 0, needsReview: 0, copied: 0, failed: 0, toCopy: 0, secondCopied: 0, secondFailed: 0, secondToCopy: 0, toCatalog: 0 };
   /** A past import has counts of its own; the frames are the shown one's. */
-  const view = (r) => ({ ...r, libraryPath: r.options.libraryPath, secondCopyPath: r.options.secondCopyPath, counts: r.counts ?? (r.status === 'scanning' ? NONE : counts()) });
+  const view = (r) => ({ ...r, libraryPath: r.options.libraryPath, secondCopyPath: r.options.secondCopyPath, counts: r.counts ?? (r.status === 'scanning' ? NONE : counts()), edited: r.status === 'ready' && r.edited });
   const newRun = (status, over = {}) => ({
     id: (runs[0]?.id ?? 0) + 1, sourcePath: SOURCE, libraryPath: options.libraryPath, secondCopyPath: null, options, status, error: null, summary: null,
     otherFiles: { txt: 4, jpg: 12 }, sourceErrors: [{ path: `${SOURCE}\\.athenaeum`, error: 'a working folder of Athenaeum; it was not opened' }],
-    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null, computerTimeZone: 'America/Denver', ...over,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null, computerTimeZone: 'America/Denver', edited: false, ...over,
   });
 
   /** Older imports, for the list. */
@@ -330,6 +330,7 @@ export function importHandlers(emit) {
       const chosen = items.filter((i) => (groupId ? keyOf(i) === groupId : itemIds.includes(i.id)));
       if (!chosen.length) throw new Error('These frames are no longer in this group; the plan has changed');
       if (edit.selected && !chosen.some(tickable)) throw new Error('These files cannot be imported: they cannot be read, or are Athenaeum’s own working files');
+      run(runId).edited = true;
       for (const i of chosen) {
         const waited = section(i) === 'review';
         for (const [from, to] of [['frameType', 'editType'], ['target', 'editObject'], ['filter', 'editFilter'], ['camera', 'editInstrume']]) if (from in edit) i[to] = edit[from];

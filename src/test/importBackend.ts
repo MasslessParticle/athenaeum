@@ -32,7 +32,7 @@ export function makeRun(id: number, status: ImportRunStatus, over: Partial<Impor
     id, sourcePath: 'E:\\Night', libraryPath: 'D:\\Library', secondCopyPath: null, options: makeOptions(), status,
     error: null, summary: null, otherFiles: {}, sourceErrors: [], createdAt: '2026-11-15T08:00:00Z',
     startedAt: status === 'scanning' || status === 'ready' ? null : '2026-11-15T08:05:00Z', finishedAt: null,
-    computerTimeZone: 'UTC', counts: makeCounts(), ...over,
+    computerTimeZone: 'UTC', counts: makeCounts(), edited: false, ...over,
   };
 }
 
@@ -65,7 +65,7 @@ export class ImportBackend {
       list_imports: () => structuredClone(this.runs),
       get_import_options: () => structuredClone(this.options),
       get_import_plan: (a) => this.plan(a.runId, a.groupId, a.offset, a.limit, a.failedOnly),
-      edit_import_items: (a) => { this.edit(a); return this.plan(a.runId); },
+      edit_import_items: (a) => { this.edit(a); this.run(a.runId).edited = true; return this.plan(a.runId); },
       set_import_options: (a) => {
         this.options = a.options;
         if (a.runId === null) return null;

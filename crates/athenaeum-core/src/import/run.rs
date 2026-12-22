@@ -578,8 +578,8 @@ fn precedence(item: &ImportItem) -> (u8, &str) {
 }
 
 /// Bring the items and the library to where a copy can go on: temp files an earlier start left are deleted, except the
-/// proven ones, and files that are no longer where they were placed are copied again. `Some`: the library is not the
-/// one the run copied into.
+/// proven ones, and files that are no longer where they were placed are copied again, unless the import was through with
+/// them: what is gone since then, the user took away. `Some`: the library is not the one the run copied into.
 fn tidy_up(conn: &Connection, run_id: i64, library: &Root, items: &mut [ImportItem]) -> Result<Option<String>> {
     use ImportCopyStatus::*;
     if items.iter().any(ImportItem::is_copied) {
@@ -599,7 +599,7 @@ fn tidy_up(conn: &Connection, run_id: i64, library: &Root, items: &mut [ImportIt
         }
         let again = match item.copy_status {
             Copying => true,
-            Placed => !still_there(copy::library_path(&library.path, item), run_id, item),
+            Placed => !item.followed_up && !still_there(copy::library_path(&library.path, item), run_id, item),
             _ => false,
         };
         if again {

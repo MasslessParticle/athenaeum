@@ -126,6 +126,10 @@ fn keep_second_rel(param: &str) -> String {
 const SECTION: &str = "CASE WHEN known != 'new' THEN 'known'
      WHEN reviewed = 0 AND review_reasons != '[]' THEN 'review' ELSE 'new' END";
 
+/// The item is not as the scan left it: corrected, answered, or ticked otherwise.
+const EDITED: &str = "(edit_type IS NOT NULL OR edit_object IS NOT NULL OR edit_filter IS NOT NULL OR edit_instrume IS NOT NULL
+     OR reviewed = 1 OR selected != (known = 'new' AND review_reasons = '[]'))";
+
 /// `ImportItem::can_be_ticked`, in SQL.
 const TICKABLE: &str = r#"(known != 'app_output' AND review_reasons NOT LIKE '%"unreadable"%')"#;
 
@@ -270,7 +274,7 @@ pub fn get_run(conn: &Connection, run_id: i64, running: &HashSet<i64>) -> Result
     let stored = conn
         .query_row(&format!("SELECT {RUN_COLUMNS} FROM import_runs WHERE id = ?1"), [run_id], stored_run)
         .optional()?;
-    stored.map(|s| s.into_run(counts(conn, run_id)?, running, night::computer_time_zone())).transpose()
+    stored.map(|s| s.into_run(conn, counts(conn, run_id)?, running, night::computer_time_zone())).transpose()
 }
 
 /// Every run, newest first. The items of all of them are counted in one pass.
@@ -288,7 +292,7 @@ pub fn list_runs(conn: &Connection, running: &HashSet<i64>) -> Result<Vec<Import
         .into_iter()
         .map(|s| {
             let counts = counts.remove(&s.run.id).unwrap_or_default();
-            s.into_run(counts, running, zone.clone())
+            s.into_run(conn, counts, running, zone.clone())
         })
         .collect()
 }
@@ -322,12 +326,19 @@ fn stored_run(r: &Row<'_>) -> rusqlite::Result<StoredRun> {
         finished_at: r.get(8)?,
         computer_time_zone: None,
         counts: ImportCounts::default(),
+        edited: false,
     };
     Ok(StoredRun { run, options: r.get(9)?, summary: r.get(10)?, other_files: r.get(11)?, source_errors: r.get(12)? })
 }
 
 impl StoredRun {
-    fn into_run(self, counts: ImportCounts, running: &HashSet<i64>, zone: Option<String>) -> Result<ImportRun> {
+    fn into_run(
+        self,
+        conn: &Connection,
+        counts: ImportCounts,
+        running: &HashSet<i64>,
+        zone: Option<String>,
+    ) -> Result<ImportRun> {
         let mut run = self.run;
         let id = run.id;
         let decode = |what: &'static str| move || format!("the stored {what} of import {id} does not decode");
@@ -340,6 +351,7 @@ impl StoredRun {
         if run.status.is_active() && !running.contains(&id) {
             run.status = ImportRunStatus::Interrupted;
         }
+        run.edited = run.status == ImportRunStatus::Ready && any_item(conn, id, EDITED)?;
         Ok(run)
     }
 }
@@ -349,7 +361,7 @@ impl StoredRun {
 const ITEM_COLUMNS: &str = "id, source_path, rel_path, file_name, size, modified_at, format, header_fingerprint,
     sample_hash, image_type, object, filter, instrume, telescop, exptime, gain, offset, binning, ccd_temp, set_temp,
     date_obs, date_loc, night, edit_type, edit_object, edit_filter, edit_instrume, suggested_type, review_reasons,
-    reviewed, known, known_file_id, selected, dest_rel, copy_status, given_up, full_hash, second_status, second_rel,
+    reviewed, known, known_file_id, selected, dest_rel, copy_status, given_up, followed_up, full_hash, second_status, second_rel,
     file_id, error, second_error";
 
 fn type_text(t: Option<&ImageType>) -> Option<String> {
@@ -412,6 +424,7 @@ fn item_from_row(r: &Row<'_>) -> rusqlite::Result<ImportItem> {
         dest_rel: r.get("dest_rel")?,
         copy_status: r.get("copy_status")?,
         given_up: r.get("given_up")?,
+        followed_up: r.get("followed_up")?,
         full_hash: r.get("full_hash")?,
         second_status: r.get("second_status")?,
         second_rel: r.get("second_rel")?,

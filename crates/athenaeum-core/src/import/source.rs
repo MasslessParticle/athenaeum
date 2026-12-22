@@ -273,6 +273,7 @@ pub(crate) fn blank_item(path: &Path, rel: &str) -> ImportItem {
         copy_status: ImportCopyStatus::Pending,
         full_hash: None,
         given_up: false,
+        followed_up: false,
         second_status: None,
         second_rel: None,
         file_id: None,

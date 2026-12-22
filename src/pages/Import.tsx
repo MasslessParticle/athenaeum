@@ -35,6 +35,13 @@ export default function Import() {
     void command().then((done) => { if (done) navigate('/import'); });
   }, [navigate]);
   const openPast = () => { state.clearError(); navigate('/import?past'); };
+  /** The read that waits until the user agrees to lose the ticks and corrections of the plan it replaces. */
+  const [replace, setReplace] = useState<(() => void) | null>(null);
+  const { dropsEdits } = state;
+  /** Every read of a folder goes through here, whichever part of the page asks for it. */
+  const onRead = useCallback((read: () => void, edits?: Promise<void>) => {
+    void dropsEdits(edits).then((drops) => { if (drops) setReplace(() => read); else read(); });
+  }, [dropsEdits]);
   return (
     <div className="flex h-full min-h-0 flex-col p-4 pt-3">
       <div className="mb-3 flex shrink-0 items-center gap-2">
@@ -57,7 +64,7 @@ export default function Import() {
         </Card>
       ) : (
         <>
-          {past !== null && <Past state={state} id={past === '' ? null : Number(past)} retried={retried} onRetried={setRetried} act={act} />}
+          {past !== null && <Past state={state} id={past === '' ? null : Number(past)} retried={retried} onRetried={setRetried} act={act} onRead={onRead} />}
           {/* Kept while a past import is looked at: open groups, a selection and typed text are not lost. */}
           <div className={past === null ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
           {state.interrupted && mode !== 'interrupted' && mode !== 'running' && (
@@ -69,7 +76,7 @@ export default function Import() {
             </div>
           )}
           {mode === 'setup' ? (
-            <Setup state={state} />
+            <Setup state={state} onRead={onRead} />
           ) : (
             <div className="min-h-0 flex-1 overflow-auto pb-4">
               {run && mode === 'running' && (
@@ -89,7 +96,7 @@ export default function Import() {
                   error={state.actionError}
                   onRetry={() => { setRetried(run.id); void state.resume(run.id, true); }}
                   onAnother={state.another}
-                  onReadAgain={() => void state.scan(run.sourcePath, run.libraryPath)}
+                  onReadAgain={() => onRead(() => void state.scan(run.sourcePath, run.libraryPath))}
                 />
               )}
             </div>
@@ -97,17 +104,28 @@ export default function Import() {
           </div>
         </>
       )}
+      <ConfirmDialog
+        isOpen={replace !== null}
+        title="Read the folder again?"
+        message="Your ticks and corrections for the frames under review are dropped."
+        confirmText="Read folder"
+        onCancel={() => setReplace(null)}
+        onConfirm={() => { setReplace(null); replace?.(); }}
+      />
     </div>
   );
 }
 
+type OnRead = (read: () => void, edits?: Promise<void>) => void;
+
 /** The list of past imports, or one of them. While an import runs they can only be looked at. */
-function Past({ state, id, retried, onRetried, act }: {
+function Past({ state, id, retried, onRetried, act, onRead }: {
   state: ImportRunApi;
   id: number | null;
   retried: number | null;
   onRetried: (id: number) => void;
   act: (command: () => Promise<boolean>) => void;
+  onRead: OnRead;
 }) {
   const locked = state.runs.some((r) => isActive(r.status));
   const run = id === null ? null : state.runs.find((r) => r.id === id) ?? null;
@@ -123,7 +141,7 @@ function Past({ state, id, retried, onRetried, act }: {
             locked={locked}
             error={state.actionError}
             onRetry={() => { onRetried(run.id); act(() => state.resume(run.id, true)); }}
-            onReadAgain={() => act(() => state.scan(run.sourcePath, run.libraryPath))}
+            onReadAgain={() => onRead(() => act(() => state.scan(run.sourcePath, run.libraryPath)))}
           />
         ) : run && mode === 'interrupted' ? (
           <InterruptedView
@@ -139,23 +157,19 @@ function Past({ state, id, retried, onRetried, act }: {
 }
 
 /** Source, frames and destination side by side; on a narrow page the source lies above the other two. */
-function Setup({ state }: { state: ImportRunApi }) {
+function Setup({ state, onRead }: { state: ImportRunApi; onRead: OnRead }) {
   const { run } = state;
   const review = useImportReview(run);
   const { plan } = review;
   const [zoneError, setZoneError] = useState<string | null>(null);
   const [secondError, setSecondError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  /** The folder to read once the user agrees to lose the corrections made here. */
-  const [replaceWith, setReplaceWith] = useState<string | null>(null);
 
   const { scan } = state;
   const libraryPath = plan.options?.libraryPath ?? null;
-  const read = useCallback((path: string) => { void scan(path, libraryPath); }, [scan, libraryPath]);
-  const { edited } = review;
-  const onScan = useCallback((path: string) => { if (edited) setReplaceWith(path); else read(path); }, [edited, read]);
+  const { changeOptions, settled } = plan;
+  const onScan = useCallback((path: string) => onRead(() => void scan(path, libraryPath), settled()), [onRead, scan, libraryPath, settled]);
 
-  const { changeOptions } = plan;
   const onTimeZone = useCallback((timeZone: string | null) => {
     setZoneError(null);
     changeOptions((o) => ({ ...o, timeZone })).catch((err) => setZoneError(errorText(err)));
@@ -205,14 +219,6 @@ function Setup({ state }: { state: ImportRunApi }) {
         </div>
       </div>
       <ImportFooter run={run} overview={plan.overview} updating={plan.updating} busy={state.busy} starting={starting} error={state.actionError ?? secondError} onImport={() => void onImport()} onWithoutSecond={onWithoutSecond} />
-      <ConfirmDialog
-        isOpen={replaceWith !== null}
-        title="Read the folder again?"
-        message="Your ticks and corrections for the frames on this page are dropped."
-        confirmText="Read folder"
-        onCancel={() => setReplaceWith(null)}
-        onConfirm={() => { const path = replaceWith; setReplaceWith(null); if (path) read(path); }}
-      />
     </>
   );
 }

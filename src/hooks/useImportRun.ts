@@ -148,6 +148,22 @@ export function useImportRun() {
 
   const scan = useCallback((sourcePath: string, libraryPath: string | null) =>
     act('scan_import_source', () => scanImportSource(sourcePath, libraryPath)), [act]);
+  /**
+   * Whether reading a folder now would delete ticks or corrections: it replaces every plan that was not started, whichever
+   * one is on screen. The backend is asked, once `edits` still on their way are in; without an answer, better ask the user.
+   */
+  const dropsEdits = useCallback(async (edits?: Promise<void>): Promise<boolean> => {
+    setBusy(true);
+    try {
+      await edits;
+      return (await listImports()).some((r) => r.edited);
+    } catch (err) {
+      console.error('[useImportRun] list_imports failed:', err);
+      return true;
+    } finally {
+      setBusy(false);
+    }
+  }, []);
   const start = useCallback((id: number) => act('start_import', () => startImport(id)), [act]);
   const resume = useCallback((id: number, retryFailed: boolean) =>
     act('resume_import', () => resumeImport(id, retryFailed)), [act]);
@@ -211,6 +227,7 @@ export function useImportRun() {
     actionError,
     refresh,
     scan,
+    dropsEdits,
     start,
     resume,
     cancel,

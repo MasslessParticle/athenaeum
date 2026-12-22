@@ -1325,6 +1325,39 @@ fn a_retry_follows_up_only_what_is_new() {
     assert!(members.iter().all(|m| m.0 == "M42"));
 }
 
+/// A file the scanner refused stays `placed`. Once the import is through with it, one the user deleted stays deleted.
+#[test]
+fn a_retry_does_not_bring_back_a_refused_file_the_user_deleted() {
+    let b = Bench::new();
+    let ctx = ctx_of(&b);
+    put_lights(&b.card);
+    let id = reviewed(&b);
+    let mut failed = false;
+    let hook = fault::install(move |p, path| {
+        if p == Point::SourceRead && path.ends_with("M42_Ha_1.fits") && !std::mem::replace(&mut failed, true) {
+            return Err(std::io::Error::other("a bad sector"));
+        }
+        Ok(())
+    });
+    // Gone while the scanner looks, so it is refused: from here on it is as if the user had deleted it.
+    let victim: PathBuf = below(&b.library, dest(&b.items(id)["n1/M31_Ha_0.fits"]));
+    let hears = Hears(|_: &str, p: &serde_json::Value| {
+        if p["phase"] == "cataloging" && victim.is_file() {
+            std::fs::remove_file(&victim).unwrap();
+        }
+    });
+    run::start(&b.db.conn(), id).unwrap();
+    assert_eq!(go_with(&b, &ctx, id, &hears), ImportRunStatus::Done);
+    drop(hook);
+    assert_eq!(b.items(id)["n1/M31_Ha_0.fits"].copy_status, ImportCopyStatus::Placed);
+
+    run::resume(&b.db.conn(), id, true).unwrap();
+    assert_eq!(go_with(&b, &ctx, id, &NullEmitter), ImportRunStatus::Done);
+    let items = b.items(id);
+    assert_eq!(items.values().filter(|i| i.copy_status == ImportCopyStatus::Cataloged).count(), items.len() - 1);
+    assert!(!victim.exists(), "the deleted file is back");
+}
+
 // ---- 8: with a second copy ----
 
 /// Runs a run whose second drive is pulled at its fifth second copy; the drive's folder is then at the returned path.

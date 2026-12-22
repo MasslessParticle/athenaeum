@@ -607,6 +607,39 @@ describe('the second copy', () => {
   });
 });
 
+describe('reading a folder again', () => {
+  const readAgain = async () => fireEvent.click(await button('Read again'));
+
+  it('asks before it drops corrections, also those of an earlier visit', async () => {
+    review([makeItem(1), makeItem(2)]);
+    backend.routes.scan_import_source = () => makeRun(2, 'scanning');
+    const visit = page();
+    fireEvent.click(await box('Import M 31 Lights Ha'));
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    visit.unmount();
+    page();
+    await box('Import M 31 Lights Ha');
+    await readAgain();
+    expect(await screen.findByText(/ticks and corrections .* are dropped/)).toBeTruthy();
+    expect(backend.calls('scan_import_source')).toEqual([]);
+    fireEvent.click(await button('Read folder'));
+    await waitFor(() => expect(backend.calls('scan_import_source')).toHaveLength(1));
+  });
+
+  it('does not ask when there is nothing to lose, and asks when it cannot tell', async () => {
+    review([makeItem(1)]);
+    backend.routes.scan_import_source = () => makeRun(1, 'ready');
+    page();
+    await box('Import M 31 Lights Ha');
+    await readAgain();
+    await waitFor(() => expect(backend.calls('scan_import_source')).toHaveLength(1));
+    backend.routes.list_imports = () => { throw new Error('no connection'); };
+    await readAgain();
+    expect(await button('Read folder')).toBeTruthy();
+    expect(backend.calls('scan_import_source')).toHaveLength(1);
+  });
+});
+
 describe('past imports', () => {
   it('lists them newest first with what is open, and opens one with its retry', async () => {
     backend.runs = [
@@ -641,6 +674,23 @@ describe('past imports', () => {
     expect(await screen.findByText(/No imports yet/)).toBeTruthy();
     fireEvent.click(await button('Back to import'));
     expect(await row('frame_0001.fit')).toBeTruthy();
+  });
+
+  it('are not read again over a review with corrections before the user agrees', async () => {
+    review([makeItem(1), makeItem(2)]);
+    backend.runs.push(makeRun(0, 'done', { sourcePath: 'E:\\Night1', counts: counts({ copied: 4, failed: 1 }), summary: summary({ copied: 4, failed: 1, allVerified: false }) }));
+    backend.routes.scan_import_source = () => makeRun(2, 'scanning');
+    page();
+    fireEvent.click(await box('Import M 31 Lights Ha'));
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    await inHistory(/Night1/);
+    fireEvent.click(await button('Read this folder again'));
+    fireEvent.click(await button('Cancel'));
+    expect(backend.calls('scan_import_source')).toEqual([]);
+    fireEvent.click(await button('Read this folder again'));
+    fireEvent.click(await button('Read folder'));
+    await waitFor(() => expect(backend.calls('scan_import_source')).toEqual([{ sourcePath: 'E:\\Night1', libraryPath: 'D:\\Library' }]));
+    expect(await button('Past imports')).toBeTruthy();
   });
 
   it('can only be looked at while an import runs', async () => {

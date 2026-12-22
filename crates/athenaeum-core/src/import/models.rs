@@ -272,6 +272,9 @@ pub struct ImportRun {
     /// `null` when the computer's zone cannot be read; frames without `DATE-LOC` then need a zone.
     pub computer_time_zone: Option<String>,
     pub counts: ImportCounts,
+    /// The user ticked, unticked or corrected frames of this plan, and reading a folder would drop that. Only a `ready`
+    /// run can say so.
+    pub edited: bool,
 }
 
 /// One frame of the source. The `skip` fields are row columns the screen has no use for.
@@ -321,6 +324,9 @@ pub struct ImportItem {
     /// The run was cancelled before this file was copied: going on with the run leaves it out.
     #[serde(skip)]
     pub given_up: bool,
+    /// The catalog and the follow-up of a run that ended are through with it.
+    #[serde(skip)]
+    pub followed_up: bool,
     #[serde(skip)]
     pub full_hash: Option<String>,
     pub second_status: Option<ImportSecondStatus>,
