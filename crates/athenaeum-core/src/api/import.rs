@@ -35,17 +35,19 @@ const MAX_PREVIEW_BYTES: u64 = if cfg!(test) { 1024 * 1024 } else { 1024 * 1024 
 // ---- paths ----
 
 /// `path` with every link resolved lies inside the allowed roots. A path that is not there (an unplugged drive) is
-/// judged by the part that is.
+/// judged by the part that is; one of which nothing is there (a drive letter without a drive) has no links to resolve
+/// and is judged as it is written.
 fn check_path(policy: &PathPolicy, path: &str) -> Result<(), ApiError> {
     if matches!(policy, PathPolicy::AllowAll) || path.trim().is_empty() {
         return Ok(());
     }
     let path = Path::new(path);
-    let real = path.ancestors().find_map(|a| {
-        let rest = path.strip_prefix(a).ok()?;
-        let real = a.canonicalize().ok()?;
-        (!rest.components().any(|c| c == Component::ParentDir)).then(|| real.join(rest))
-    });
+    let goes_up = |p: &Path| p.components().any(|c| c == Component::ParentDir);
+    let there = path.ancestors().find_map(|a| Some((a.canonicalize().ok()?, path.strip_prefix(a).ok()?)));
+    let real = match there {
+        Some((real, rest)) => (!goes_up(rest)).then(|| real.join(rest)),
+        None => (path.is_absolute() && !goes_up(path)).then(|| path.to_path_buf()),
+    };
     if real.is_some_and(|real| policy.check(&real).is_ok()) {
         return Ok(());
     }

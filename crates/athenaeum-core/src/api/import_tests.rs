@@ -437,6 +437,19 @@ fn a_path_outside_the_allowed_roots_is_refused() {
     set_import_options(&app.ctx, &both, Some(id), &below_card).unwrap();
 }
 
+/// The drive of a stored run's card or second folder is unplugged, its letter with it: the run can still be resumed.
+#[cfg(windows)]
+#[test]
+fn a_folder_on_a_drive_that_is_gone_is_judged_as_written() {
+    let mut free = ('D'..='Z').rev().map(|l| format!("{l}:\\")).filter(|d| !Path::new(d).exists());
+    let (gone, other) = (free.next().unwrap(), free.next().unwrap());
+    let policy = PathPolicy::AllowedRoots(vec![Path::new(&gone).join("Copies")]);
+    check_path(&policy, &format!("{gone}Copies\\2026")).unwrap();
+    for path in [format!("{gone}Private"), format!("{gone}Copies\\..\\Private"), format!("{other}Copies"), "Copies".into()] {
+        forbidden(&path, check_path(&policy, &path));
+    }
+}
+
 /// The second folder is saved with the run, checked wherever the run is used, and gets its copies by the commands; an
 /// ended run gets the ones it lacks.
 #[test]
