@@ -1,0 +1,71 @@
+# Import
+
+Copies a night's frames from a card, drive or folder into the library, checks every byte, and catalogs them. The
+contract, with every rule of the plan and the copy, is `docs/design/2026-12-21-import.md`; this page says how the running
+app uses it.
+
+| Part | Where |
+| ---- | ---- |
+| Commands | `athenaeum-core/src/api/import.rs`; hosts `commands/import.rs`, `routes/import.rs` |
+| Logic | `athenaeum-core/src/import/`: `plan` (read, classify, edit), `run` and `copy`, `catalog`, `follow_up`, `active` (who is running), `db` |
+| Wire types | `import/models.rs`, generated to `src/types/import.ts` |
+
+## How a command becomes work
+
+`scan_import_source`, `start_import` and `resume_import` claim the catalog (`import::active`, one import at a time, a
+second is a 409), store the new state, read the row they answer with, and only then start the worker. So a
+`list_imports` right after shows the new state. The worker is a thread named `import-<run id>`. When its work ends, in
+this order: the end is in the row, the claim is dropped, `import-complete` is sent. Whoever hears the event may start the
+next import at once.
+After a copy the worker then starts the content index, as a scan the user starts does.
+
+`cancel_import` depends on the run:
+
+| The run | What happens |
+| ---- | ---- |
+| is being worked on | the flag is set; the worker ends it, with `import-complete` |
+| never started (`ready`, or a source read nobody is on) | ends as `cancelled` at once, with `import-complete` |
+| stopped part-way | a worker finishes what was placed (catalog, follow-up) and ends it as `cancelled` |
+| is `cancelled` | nothing |
+| is `done` or `failed` | refused, 409 |
+
+`import-progress` comes at most about ten times a second, also while the source is read, where the reader reports every
+file from many threads: `ScanMeter` thins those and never counts backwards within a step. `step` (`listing`, `reading`,
+`comparing`) is set while `scanning` only.
+
+## Rules that bite
+
+- **Never `spawn_blocking` for the worker.** A quitting host waits for those without end. A thread is simply gone.
+- **The cancel flag is not set at quit.** That would end the run as `cancelled` and it could not go on. A quit is like a
+  power cut: SQLite drops the unfinished transaction, the row keeps its active state, which without a worker reads as
+  `interrupted`, and `resume_import` goes on and removes its own temp file. Nothing runs by itself at the next start.
+- **A panic in the worker** is logged, its text goes into the row's `error`, the run becomes `interrupted` and
+  `import-complete` is still sent. A broken-off source read cannot be resumed; the next read deletes it.
+- **Reads that show a run's state go through `steady`.** The row and the set of running imports are two reads; a worker
+  that ends between them would make its run look interrupted.
+- **Paths are checked with their links resolved** (`check_path`), a missing one by its nearest existing folder, and `..`
+  below that is refused. A stored run is checked again on edit, options, start, resume, giving up and preview, because
+  the allowed roots may have changed. `list_imports` and `get_import_plan` still show such a run.
+- **`cancel_import` answers `null` on the web**, not an empty body: `httpApi.invoke` reads every answer as JSON.
+- **The preview** takes a run and an item, never a path. It goes through the blink viewer's renderer and memory cache and
+  writes no file. `PREVIEW_GATE` lets one render at a time; it is taken before the host's image permit. Files over 1 GiB
+  are refused.
+
+## Saved options
+
+`set_import_options` stores the whole `ImportOptions` under the setting `import.options`, with or without a run; an edit
+of a run stores nothing. `scan_import_source` starts from it, and its `libraryPath` goes before the saved one. A stored
+text that does not decode is logged and the defaults are used.
+
+## Quitting
+
+Neither host waits for the worker. Tried with the web host in the middle of a copy: Ctrl-C ended it in 0.02 s, a killed
+process likewise; the catalog passed `integrity_check`, the run read as `interrupted`, and a resume copied the rest. The
+web host's own shutdown waits until every open event stream (a browser tab with the app) is closed, import or not; an
+import goes on in that time and may finish.
+
+## Not proven
+
+- Quitting the desktop app in the middle of an import: read, not tried. Its exit path does not know the worker, and the
+  process ends when it is through.
+- A preview from a slow card while the same card is copied: the two compete for it.
