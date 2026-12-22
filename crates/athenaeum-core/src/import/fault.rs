@@ -26,6 +26,18 @@ pub(crate) enum Point {
     /// The last step before `placed` is stored.
     BeforePlaced,
     BetweenFiles,
+    /// The scanner has the files in the catalog, and no item knows its row yet.
+    ListScanned,
+    /// Every item knows its row; the follow-up has not begun.
+    CatalogStored,
+    /// The lights joined the sets that were there.
+    Joined,
+    /// The other lights are in sets of their own.
+    Grouped,
+    /// After each set whose calibration was matched.
+    SetMatched,
+    /// After each set that was analyzed.
+    SetAnalyzed,
 }
 
 type Hook = Box<dyn FnMut(Point, &Path) -> io::Result<()>>;

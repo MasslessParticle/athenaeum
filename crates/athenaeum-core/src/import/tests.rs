@@ -803,3 +803,15 @@ fn more_frames_than_a_statement_can_bind() {
     conn.execute("UPDATE import_runs SET status = 'done'", []).unwrap();
     assert_eq!(b.page(b.scan()).run.counts.known, 0);
 }
+
+/// The first build with the import's tables had no `followed_up`.
+#[test]
+fn an_older_items_table_gets_the_follow_up_mark() {
+    let conn = Connection::open_in_memory().unwrap();
+    crate::db::init_db(&conn).unwrap();
+    conn.execute("ALTER TABLE import_items DROP COLUMN followed_up", []).unwrap();
+    db::create_tables(&conn).unwrap();
+    db::create_tables(&conn).unwrap();
+    let mark = "SELECT dflt_value FROM pragma_table_info('import_items') WHERE name = 'followed_up'";
+    assert_eq!(conn.query_row(mark, [], |r| r.get::<_, String>(0)).unwrap(), "0");
+}

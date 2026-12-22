@@ -1,20 +1,25 @@
-//! The copy phase of a run: every ticked file, one after the other, until all are done or something stops it.
+//! A run from its start to its end: the copy phase, then the catalog ([`super::catalog`]) and the follow-up
+//! ([`super::follow_up`]).
 //!
-//! One file at a time, reading and writing overlapped: a card or a hard disk that has to serve two files at once
+//! The copy phase takes every ticked file, one after the other, until all are done or something stops it. One file at a time, reading and writing overlapped: a card or a hard disk that has to serve two files at once
 //! spends the time on finding them.
 
 use super::copy::{self, CopyError, Job, Root, Side};
 use super::models::*;
 use super::template::fold;
-use super::{db, device, plan};
+use super::active::ActiveImport;
+use super::{catalog, db, device, follow_up, plan};
 use crate::api::ApiError;
+use crate::events::{emit_event, ProgressEmitter};
 use crate::models::ImageType;
+use crate::services::ServiceContext;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// At most about ten a second.
@@ -26,19 +31,19 @@ const FAT32_LIMIT: i64 = u32::MAX as i64;
 pub type OnCopyProgress<'a> = &'a mut dyn FnMut(ImportProgress);
 
 /// Take a reviewed run to `copying`, or refuse with the reasons. The caller has registered the run in
-/// [`super::active`] and then calls [`run`], usually on a thread of its own.
+/// [`super::active`] and then calls [`run_to_end`], usually on a thread of its own.
 pub fn start(conn: &Connection, run_id: i64) -> Result<(), ApiError> {
     plan::begin_copy(conn, run_id)
 }
 
-/// Take a run that stopped part-way back to `copying`; [`run`] then goes on where it ended. `retry_failed` gives the
+/// Take a run that stopped part-way back to `copying`; [`run_to_end`] then goes on where it ended. `retry_failed` gives the
 /// failed files another chance, in a finished run too.
 pub fn resume(conn: &Connection, run_id: i64, retry_failed: bool) -> Result<(), ApiError> {
     plan::resume_copy(conn, run_id, retry_failed)
 }
 
-/// End a run that stopped part-way and is not to go on: called with the cancel flag set, [`run`] cleans up after it
-/// without copying anything more.
+/// End a run that stopped part-way and is not to go on: called with the cancel flag set, [`run_to_end`] cleans up
+/// after it without copying anything more, and catalogs what was placed.
 pub fn abandon(conn: &Connection, run_id: i64) -> Result<(), ApiError> {
     use ImportRunStatus::*;
     if !db::begin_copying(conn, run_id, &[Interrupted, Copying, Cataloging, FollowingUp])? {
@@ -57,32 +62,114 @@ enum CopyEnd {
     Interrupted(String),
 }
 
-/// Work on a run that [`start`] or [`resume`] put into `copying`, to its end; returns the status it ended with.
+/// Work on a run that [`start`], [`resume`] or [`abandon`] put into `copying`, to its end: copy, catalog, follow-up.
+/// Emits `import-progress`; the caller emits `import-complete` after this returned and `active` is dropped.
+///
+/// An `Err` is a run that broke off; it is stored as `interrupted` and can be resumed. What went wrong and stopped
+/// nothing is in the summary. Holds no pooled connection while it calls anything that takes one.
+pub fn run_to_end(
+    ctx: &ServiceContext,
+    active: &ActiveImport,
+    run_id: i64,
+    emitter: &dyn ProgressEmitter,
+) -> Result<ImportRunStatus, ApiError> {
+    let database = crate::api::db(ctx)?;
+    refuse_unstarted(&database.conn(), run_id)?;
+    work(ctx, active, run_id, emitter).map_err(|e| broke_off(&database.conn(), run_id, e))
+}
+
+fn work(
+    ctx: &ServiceContext,
+    active: &ActiveImport,
+    run_id: i64,
+    emitter: &dyn ProgressEmitter,
+) -> Result<ImportRunStatus> {
+    let database = crate::api::db(ctx)?;
+    let cancel = active.cancel_flag();
+    let run = db::get_run(&database.conn(), run_id, &HashSet::from([run_id]))?.context("the import no longer exists")?;
+
+    // Held from before the first copy, so that no scan catalogs half an import.
+    let held = if cancel.load(Ordering::SeqCst) {
+        None
+    } else {
+        match catalog::cover(ctx, &run)? {
+            Ok(root) => {
+                let steps = Steps::new(emitter, &run, ImportRunStatus::Copying, 0);
+                catalog::hold(ctx, &root, active, || steps.tell(run.counts.copied, run.counts.selected, catalog::WAITING))
+            }
+            Err(why) => {
+                return finish(&database.conn(), run_id, CopyEnd::Interrupted(why), &ImportSummary::default());
+            }
+        }
+    };
+    let (mut end, summary) = {
+        let conn = database.conn();
+        let end = copy_phase(&conn, run_id, cancel, &mut |p| send(emitter, &p))?;
+        (end, db::store_copy_summary(&conn, run_id)?)
+    };
+    if matches!(end, CopyEnd::Interrupted(_)) || summary.copied == 0 {
+        return finish(&database.conn(), run_id, end, &summary);
+    }
+    // This cancel has done its work, also where nothing was left to copy. One that comes from here on is about the wait
+    // for a scan and the follow-up.
+    let cancelled = cancel.swap(false, Ordering::SeqCst);
+
+    let steps = Steps::new(emitter, &run, ImportRunStatus::Cataloging, summary.bytes);
+    let mut remarks = match catalog::catalog(ctx, &run, held, active, &steps)? {
+        Ok(errors) => errors,
+        Err(why) if cancelled || cancel.load(Ordering::SeqCst) => {
+            end = CopyEnd::Cancelled;
+            vec![format!("Copied files are not in the catalog yet; a scan of the library adds them. {why}")]
+        }
+        Err(why) => return finish(&database.conn(), run_id, CopyEnd::Interrupted(why), &summary),
+    };
+    remarks.extend(catalog_remarks(&database.conn(), run_id)?);
+    // What a scan the user starts does at its end.
+    #[cfg(all(feature = "render", feature = "solver"))]
+    crate::api::collab_autopublish::request_auto_publish(None);
+
+    db::set_phase(&database.conn(), run_id, ImportRunStatus::FollowingUp)?;
+    let steps = Steps::new(emitter, &run, ImportRunStatus::FollowingUp, summary.bytes);
+    remarks.extend(follow_up::follow_up(ctx, &run, cancel, cancelled, &steps)?);
+
+    let conn = database.conn();
+    let uncalibrated =
+        if run.options.follow_up.match_calibration { db::lights_without_calibration(&conn, run_id)? } else { Vec::new() };
+    db::end_follow_up(&conn, run_id, uncalibrated, remarks)?;
+    finish(&conn, run_id, end, &summary)
+}
+
+/// The copy phase alone, and the run ends with it: what the tests of the copy look at.
+#[cfg(test)]
 pub fn run(
     conn: &Connection,
     run_id: i64,
     cancel: &AtomicBool,
     progress: OnCopyProgress<'_>,
 ) -> Result<ImportRunStatus, ApiError> {
+    refuse_unstarted(conn, run_id)?;
+    copy_phase(conn, run_id, cancel, progress)
+        .and_then(|end| finish(conn, run_id, end, &db::store_copy_summary(conn, run_id)?))
+        .map_err(|e| broke_off(conn, run_id, e))
+}
+
+fn refuse_unstarted(conn: &Connection, run_id: i64) -> Result<(), ApiError> {
     if db::stored_status(conn, run_id)? != Some(ImportRunStatus::Copying) {
         return Err(ApiError::Conflict("This import has not been started".into()));
     }
-    let ended = copy_phase(conn, run_id, cancel, progress)
-        .and_then(|end| Ok((end, db::store_copy_summary(conn, run_id)?)));
-    let (end, summary) = match ended {
-        Ok(ended) => ended,
-        Err(e) => {
-            let error = format!("{e:#}");
-            tracing::error!(run_id, error = %error, "import copy broke off");
-            if let Err(e) = db::end_run(conn, run_id, ImportRunStatus::Interrupted, Some(&error)) {
-                tracing::error!(run_id, error = %format!("{e:#}"), "interrupted import could not be recorded");
-            }
-            return Err(e.into());
-        }
-    };
+    Ok(())
+}
 
-    // Step 3 goes here: after `Finished` and `Cancelled` alike the placed files are cataloged (`cataloging`), then the
-    // follow-up runs (`following_up`). Until then a run ends with its copy.
+fn broke_off(conn: &Connection, run_id: i64, e: anyhow::Error) -> ApiError {
+    let error = format!("{e:#}");
+    tracing::error!(run_id, error = %error, "import broke off");
+    if let Err(e) = db::end_run(conn, run_id, ImportRunStatus::Interrupted, Some(&error)) {
+        tracing::error!(run_id, error = %format!("{e:#}"), "interrupted import could not be recorded");
+    }
+    e.into()
+}
+
+fn finish(conn: &Connection, run_id: i64, end: CopyEnd, summary: &ImportSummary) -> Result<ImportRunStatus> {
     let (status, error) = match end {
         CopyEnd::Interrupted(why) => (ImportRunStatus::Interrupted, Some(why)),
         CopyEnd::Cancelled => (ImportRunStatus::Cancelled, None),
@@ -99,9 +186,104 @@ pub fn run(
         adopted = summary.adopted,
         failed = summary.failed,
         error = error.as_deref().unwrap_or(""),
-        "import copy ended"
+        "import ended"
     );
     Ok(status)
+}
+
+/// The remarks stored with the items, one line per reason.
+fn catalog_remarks(conn: &Connection, run_id: i64) -> Result<Vec<String>> {
+    const NAMED: usize = 3;
+    let mut reasons: Vec<(String, bool, Vec<String>)> = Vec::new();
+    for (name, why, cataloged) in db::catalog_remarks(conn, run_id)? {
+        match reasons.iter_mut().find(|(w, c, _)| (w.as_str(), *c) == (why.as_str(), cataloged)) {
+            Some((_, _, names)) => names.push(name),
+            None => reasons.push((why, cataloged, vec![name])),
+        }
+    }
+    let line = |(why, cataloged, names): (String, bool, Vec<String>)| {
+        let more = names.len().saturating_sub(NAMED);
+        let mut listed = names[..names.len().min(NAMED)].join(", ");
+        if more > 0 {
+            listed.push_str(&format!(" and {more} more"));
+        }
+        let what = if cataloged { "In the catalog, with a problem" } else { "Copied and verified, but not in the catalog" };
+        format!("{what}: {listed} ({why})")
+    };
+    Ok(reasons.into_iter().map(line).collect())
+}
+
+/// The one place that makes the event.
+fn send(emitter: &dyn ProgressEmitter, progress: &ImportProgress) {
+    emit_event(emitter, "import-progress", progress);
+}
+
+/// Progress of the phases after the copy. `current` and `total` count the step under way, `current_file` names it.
+pub(super) struct Steps<'a> {
+    emitter: &'a dyn ProgressEmitter,
+    run_id: i64,
+    phase: ImportRunStatus,
+    bytes_done: i64,
+    bytes_total: i64,
+    last: Mutex<Option<Instant>>,
+}
+
+impl<'a> Steps<'a> {
+    fn new(emitter: &'a dyn ProgressEmitter, run: &ImportRun, phase: ImportRunStatus, bytes: i64) -> Self {
+        Self { emitter, run_id: run.id, phase, bytes_done: bytes, bytes_total: bytes, last: Mutex::new(None) }
+    }
+
+    #[cfg(all(feature = "render", feature = "solver"))]
+    pub(super) fn emitter(&self) -> &'a dyn ProgressEmitter {
+        self.emitter
+    }
+
+    /// A new step is always told.
+    pub(super) fn tell(&self, current: i64, total: i64, what: &str) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        let progress = ImportProgress {
+            run_id: self.run_id,
+            phase: self.phase,
+            current,
+            total,
+            bytes_done: self.bytes_done,
+            bytes_total: self.bytes_total,
+            current_file: what.to_string(),
+        };
+        send(self.emitter, &progress);
+    }
+
+    /// An emitter for a job of the app: its `progress` events become this run's, its `complete` event is dropped (the
+    /// window raises a notification for it, and an import is one job), anything else passes.
+    pub(super) fn relay(&self, progress: &'static str, complete: &'static str, prefix: &str) -> Relay<'_> {
+        Relay { steps: self, progress, complete, prefix: prefix.to_string() }
+    }
+}
+
+pub(super) struct Relay<'a> {
+    steps: &'a Steps<'a>,
+    progress: &'static str,
+    complete: &'static str,
+    prefix: String,
+}
+
+impl ProgressEmitter for Relay<'_> {
+    fn emit_json(&self, event_name: &str, payload: serde_json::Value) {
+        if event_name == self.progress {
+            let now = |key: &str| payload[key].as_i64().unwrap_or(0);
+            let due = {
+                let last = self.steps.last.lock().unwrap_or_else(|e| e.into_inner());
+                last.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY)
+            };
+            if due || (now("total") > 0 && now("current") == now("total")) {
+                let file = payload["current_file"].as_str().unwrap_or("");
+                let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+                self.steps.tell(now("current"), now("total"), &format!("{}{name}", self.prefix));
+            }
+        } else if event_name != self.complete {
+            self.steps.emitter.emit_json(event_name, payload);
+        }
+    }
 }
 
 fn copy_phase(conn: &Connection, run_id: i64, cancel: &AtomicBool, progress: OnCopyProgress<'_>) -> Result<CopyEnd> {

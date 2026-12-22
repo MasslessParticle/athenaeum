@@ -21,11 +21,8 @@ use std::sync::{Arc, Mutex};
 use crate::events::{ProgressEmitter, emit_event};
 use walkdir::WalkDir;
 
-// Import's catalog step is the caller; both allowances go with its first call.
-#[allow(dead_code)]
 mod listed;
-#[allow(unused_imports)]
-pub(crate) use listed::{scan_listed_files, FrameCorrection, ListedFile, ListedRow, ListedScan};
+pub(crate) use listed::{scan_listed_files, FrameCorrection, ListedFile};
 
 /// The frame file extensions both walkers take (lower-case) — also the only
 /// unknown files the collab storage engine tries to re-adopt or lists under

@@ -71,6 +71,12 @@ impl ActiveImport {
     pub fn cancel_flag(&self) -> &AtomicBool {
         &self.cancel
     }
+
+    /// The same flag for a handle that outlives a borrow: `api::scan_roots::cancel_scan` on the root an import holds
+    /// cancels the import.
+    pub(super) fn cancel_handle(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
 }
 
 impl Drop for ActiveImport {

@@ -70,13 +70,26 @@ pub fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             file_id INTEGER,
             error TEXT,
             second_error TEXT,
+            -- The follow-up of a run that ended took this frame in: a later retry of failed files leaves alone what the
+            -- user has done with it since.
+            followed_up INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL,
             UNIQUE(run_id, source_path)
          );
          CREATE INDEX IF NOT EXISTS idx_import_items_run_status ON import_items(run_id, copy_status);
          CREATE INDEX IF NOT EXISTS idx_import_items_fingerprint ON import_items(header_fingerprint);
          CREATE INDEX IF NOT EXISTS idx_import_items_full_hash ON import_items(full_hash);",
-    )
+    )?;
+    // A catalog opened by a build between the tables and their first use.
+    let has_followed_up: bool = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('import_items') WHERE name = 'followed_up'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_followed_up {
+        conn.execute("ALTER TABLE import_items ADD COLUMN followed_up INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    Ok(())
 }
 
 pub(crate) fn now() -> String {
@@ -560,17 +573,20 @@ pub fn set_placed(
     Ok(())
 }
 
+fn stored_summary(conn: &Connection, run_id: i64) -> Result<ImportSummary> {
+    let stored: Option<String> =
+        conn.query_row("SELECT summary FROM import_runs WHERE id = ?1", [run_id], |r| r.get(0))?;
+    match stored {
+        Some(json) => serde_json::from_str(&json).context("the stored summary of the import does not decode"),
+        None => Ok(ImportSummary::default()),
+    }
+}
+
 /// Bring the copy's half of the run's summary up to date; the rest of it is left as it is.
 pub fn store_copy_summary(conn: &Connection, run_id: i64) -> Result<ImportSummary> {
-    let (stored, second_copy): (Option<String>, bool) = conn.query_row(
-        "SELECT summary, second_copy_path IS NOT NULL FROM import_runs WHERE id = ?1",
-        [run_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let mut summary: ImportSummary = match stored {
-        Some(json) => serde_json::from_str(&json).context("the stored summary of the import does not decode")?,
-        None => ImportSummary::default(),
-    };
+    let second_copy: bool =
+        conn.query_row("SELECT second_copy_path IS NOT NULL FROM import_runs WHERE id = ?1", [run_id], |r| r.get(0))?;
+    let mut summary = stored_summary(conn, run_id)?;
     let selected: i64 = conn.query_row(
         &format!(
             "SELECT COALESCE(SUM(selected), 0), COALESCE(SUM({COPIED}), 0), COALESCE(SUM(CASE WHEN {COPIED} THEN size END), 0),
@@ -601,6 +617,135 @@ pub fn store_copy_summary(conn: &Connection, run_id: i64) -> Result<ImportSummar
         params![run_id, serde_json::to_string(&summary)?],
     )?;
     Ok(summary)
+}
+
+// ---- the catalog and the follow-up ----
+
+/// Take a running import on to its next phase.
+pub fn set_phase(conn: &Connection, run_id: i64, status: ImportRunStatus) -> Result<()> {
+    conn.execute("UPDATE import_runs SET status = ?2 WHERE id = ?1", params![run_id, status])?;
+    Ok(())
+}
+
+/// The catalog holds the item's copy as `file_id`. `remark`: what did not work about it all the same.
+pub fn set_cataloged(conn: &Connection, item_id: i64, file_id: i64, remark: Option<&str>) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET copy_status = 'cataloged', file_id = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
+        params![item_id, file_id, remark, now()],
+    )?;
+    Ok(())
+}
+
+/// The scanner did not take the item's copy. It stays a verified copy, so it stays `placed`.
+pub fn set_refused(conn: &Connection, item_id: i64, why: &str) -> Result<()> {
+    conn.execute("UPDATE import_items SET error = ?2, updated_at = ?3 WHERE id = ?1", params![item_id, why, now()])?;
+    Ok(())
+}
+
+/// Copies with a remark of the catalog step, as `(file name, remark, is in the catalog)`.
+pub fn catalog_remarks(conn: &Connection, run_id: i64) -> Result<Vec<(String, String, bool)>> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT file_name, error, copy_status = 'cataloged' FROM import_items
+             WHERE run_id = ?1 AND {COPIED} AND error IS NOT NULL ORDER BY id"
+        ))?
+        .query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// A frame this run cataloged and whose follow-up is still to come, as the catalog holds it now.
+pub struct NewFrame {
+    pub frame_id: i64,
+    /// `None` is a light to the grouping and to nothing else.
+    pub image_type: Option<ImageType>,
+    pub instrume: Option<String>,
+    pub dated: bool,
+}
+
+pub fn new_frames(conn: &Connection, run_id: i64) -> Result<Vec<NewFrame>> {
+    Ok(conn
+        .prepare(
+            "SELECT f.id, f.imagetyp, f.instrume, f.date_obs IS NOT NULL
+             FROM import_items i JOIN frames f ON f.file_id = i.file_id
+             WHERE i.run_id = ?1 AND i.copy_status = 'cataloged' AND i.followed_up = 0 ORDER BY f.id",
+        )?
+        .query_map([run_id], |r| {
+            Ok(NewFrame {
+                frame_id: r.get(0)?,
+                image_type: r.get::<_, Option<String>>(1)?.as_deref().and_then(ImageType::from_str),
+                instrume: r.get(2)?,
+                dated: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// This run's lights that sit in a frame set without a flat or a dark, by set and filter. A set whose lights the user
+/// declared calibrated elsewhere needs neither; an archived one is parked.
+pub fn lights_without_calibration(conn: &Connection, run_id: i64) -> Result<Vec<ImportUncalibratedLights>> {
+    let unlinked = |kind: &str| {
+        format!(
+            "NOT EXISTS (SELECT 1 FROM calibration_set_to_frames l
+              WHERE l.source_type = 'frame' AND l.source_id = f.id AND l.calibration_type = '{kind}')"
+        )
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT set_id, name, filter, COUNT(*), no_flat, no_dark
+         FROM (SELECT DISTINCT f.id, fs.id AS set_id, COALESCE(fs.name, 'Frame set ' || fs.id) AS name, f.filter AS filter,
+                      {no_flat} AS no_flat, {no_dark} AS no_dark
+               FROM import_items i
+               JOIN frames f ON f.file_id = i.file_id
+               JOIN session_members sm ON sm.frame_id = f.id
+               JOIN sessions s ON s.id = sm.session_id
+               JOIN imaging_nights n ON n.id = s.imaging_night_id
+               JOIN frames_set fs ON fs.id = n.frames_set_id
+               WHERE i.run_id = ?1 AND i.copy_status = 'cataloged' AND f.imagetyp = 'Light'
+                 AND fs.is_archived = 0 AND fs.calibrated_externally = 0 AND {not_rejected})
+         WHERE no_flat OR no_dark
+         GROUP BY set_id, filter, no_flat, no_dark
+         ORDER BY name COLLATE NOCASE, set_id, filter IS NULL, filter, no_flat DESC, no_dark DESC",
+        no_flat = unlinked("Flat"),
+        no_dark = unlinked("Dark"),
+        not_rejected = crate::db::FRAME_NOT_IN_BLACK_HOLE_SQL,
+    ))?;
+    let rows = stmt.query_map([run_id], |r| {
+        let mut missing = Vec::new();
+        if r.get(4)? {
+            missing.push(ImportMissingCalibration::Flat);
+        }
+        if r.get(5)? {
+            missing.push(ImportMissingCalibration::Dark);
+        }
+        Ok(ImportUncalibratedLights {
+            frame_set_id: r.get(0)?,
+            name: r.get(1)?,
+            filter: r.get(2)?,
+            lights: r.get(3)?,
+            missing,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The follow-up is over: store its half of the summary. The frames it was for are not followed up again.
+pub fn end_follow_up(
+    conn: &Connection,
+    run_id: i64,
+    lights_without_calibration: Vec<ImportUncalibratedLights>,
+    follow_up_errors: Vec<String>,
+) -> Result<()> {
+    let tx = SavepointGuard::new(conn, "import_end_follow_up")?;
+    let summary = ImportSummary { lights_without_calibration, follow_up_errors, ..stored_summary(conn, run_id)? };
+    conn.execute(
+        "UPDATE import_runs SET summary = ?2 WHERE id = ?1",
+        params![run_id, serde_json::to_string(&summary)?],
+    )?;
+    conn.execute(
+        "UPDATE import_items SET followed_up = 1 WHERE run_id = ?1 AND copy_status = 'cataloged'",
+        [run_id],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 // ---- groups and pages ----

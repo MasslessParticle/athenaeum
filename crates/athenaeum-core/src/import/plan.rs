@@ -717,7 +717,7 @@ fn same_volume(_a: &Path, _b: &Path) -> bool {
 // ---- what stands in the way ----
 
 /// The folder without links and `\\?\`, as scan roots are stored; as given when it cannot be resolved.
-fn resolved(path: &Path) -> PathBuf {
+pub(super) fn resolved(path: &Path) -> PathBuf {
     path.canonicalize().map(|c| normalize_path(&c)).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -794,7 +794,7 @@ pub(super) fn human_bytes(bytes: i64) -> String {
     crate::export::data_collector::format_bytes_human(bytes.max(0) as u64)
 }
 
-fn library_blockers(conn: &Connection, library: &str, source: &Path) -> Result<Vec<String>, ApiError> {
+pub(super) fn library_blockers(conn: &Connection, library: &str, source: &Path) -> Result<Vec<String>, ApiError> {
     let path = Path::new(library);
     let mut out = Vec::new();
     if !path.is_dir() {

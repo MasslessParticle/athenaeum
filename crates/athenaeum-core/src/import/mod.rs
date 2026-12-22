@@ -19,10 +19,12 @@ macro_rules! fault {
 }
 
 pub mod active;
+mod catalog;
 pub mod classify;
 mod copy;
 pub mod db;
 mod device;
+mod follow_up;
 pub mod known;
 pub mod models;
 pub mod night;
@@ -35,6 +37,8 @@ pub mod template;
 mod copy_tests;
 #[cfg(test)]
 mod fault;
+#[cfg(all(test, feature = "render", feature = "solver"))]
+mod run_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
