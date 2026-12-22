@@ -1,8 +1,9 @@
 //! A run from its start to its end: the copy phase, then the catalog ([`super::catalog`]) and the follow-up
 //! ([`super::follow_up`]).
 //!
-//! The copy phase takes every ticked file, one after the other, until all are done or something stops it. One file at a time, reading and writing overlapped: a card or a hard disk that has to serve two files at once
-//! spends the time on finding them.
+//! The copy phase takes every ticked file, one after the other, until all are done or something stops it. One file at a
+//! time, reading and writing overlapped: a card or a hard disk that has to serve two files at once spends the time on
+//! finding them.
 
 use super::copy::{self, CopyError, Job, Root, Side};
 use super::models::*;
@@ -28,7 +29,7 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// The largest file FAT32 holds. Windows calls the drive full when a file grows past it.
 const FAT32_LIMIT: i64 = u32::MAX as i64;
 
-pub type OnCopyProgress<'a> = &'a mut dyn FnMut(ImportProgress);
+pub type OnCopyProgress<'a> = &'a mut dyn FnMut(ImportProgressEvent);
 
 /// Take a reviewed run to `copying`, or refuse with the reasons. The caller has registered the run in
 /// [`super::active`] and then calls [`run_to_end`], usually on a thread of its own.
@@ -214,7 +215,7 @@ fn catalog_remarks(conn: &Connection, run_id: i64) -> Result<Vec<String>> {
 }
 
 /// The one place that makes the event.
-fn send(emitter: &dyn ProgressEmitter, progress: &ImportProgress) {
+fn send(emitter: &dyn ProgressEmitter, progress: &ImportProgressEvent) {
     emit_event(emitter, "import-progress", progress);
 }
 
@@ -241,14 +242,15 @@ impl<'a> Steps<'a> {
     /// A new step is always told.
     pub(super) fn tell(&self, current: i64, total: i64, what: &str) {
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-        let progress = ImportProgress {
+        let progress = ImportProgressEvent {
             run_id: self.run_id,
             phase: self.phase,
+            step: None,
             current,
             total,
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total,
-            current_file: what.to_string(),
+            current_file: (!what.is_empty()).then(|| what.to_string()),
         };
         send(self.emitter, &progress);
     }
@@ -504,7 +506,7 @@ fn gone(what: &str, path: &Path, why: &str) -> String {
 
 /// Counts files and bytes and passes them on, not too often.
 struct Meter<'a> {
-    now: ImportProgress,
+    now: ImportProgressEvent,
     /// Bytes of the files before the current one.
     before: i64,
     last: Option<Instant>,
@@ -516,20 +518,21 @@ impl<'a> Meter<'a> {
         use ImportCopyStatus::*;
         let done = |i: &&ImportItem| matches!(i.copy_status, Placed | Cataloged | Failed);
         let before = items.iter().filter(done).map(|i| i.size).sum();
-        let now = ImportProgress {
+        let now = ImportProgressEvent {
             run_id,
             phase: ImportRunStatus::Copying,
+            step: None,
             current: items.iter().filter(done).count() as i64,
             total: items.len() as i64,
             bytes_done: before,
             bytes_total: items.iter().map(|i| i.size).sum(),
-            current_file: String::new(),
+            current_file: None,
         };
         Self { now, before, last: None, out }
     }
 
     fn begin(&mut self, item: &ImportItem) {
-        self.now.current_file.clone_from(&item.rel_path);
+        self.now.current_file = Some(item.rel_path.clone());
         self.tell(false);
     }
 

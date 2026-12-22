@@ -786,7 +786,7 @@ fn an_import_waits_for_a_running_scan_and_can_be_cancelled_meanwhile() {
     occupy(&ctx, root);
     let said = Mutex::new(Vec::new());
     let hears = Hears(|_: &str, p: &serde_json::Value| {
-        said.lock().unwrap().push(p["currentFile"].as_str().unwrap().to_string());
+        said.lock().unwrap().push(p["currentFile"].as_str().unwrap_or("").to_string());
         active::cancel(b.db.path(), first);
     });
     run::start(&b.db.conn(), first).unwrap();
@@ -796,7 +796,7 @@ fn an_import_waits_for_a_running_scan_and_can_be_cancelled_meanwhile() {
 
     let id = reviewed(&b);
     let waits = Hears(|_: &str, p: &serde_json::Value| {
-        if p["currentFile"].as_str().unwrap().contains("Waiting") {
+        if p["currentFile"].as_str().unwrap_or("").contains("Waiting") {
             ctx.active_scans.lock().unwrap().remove(&root);
         }
     });
@@ -934,7 +934,7 @@ fn a_run_given_up_after_its_copy_is_cataloged() {
     // A scan is running, and this cancel is not about the wait for it.
     occupy(&ctx, root_id(&b));
     let waits = Hears(|_: &str, p: &serde_json::Value| {
-        if p["currentFile"].as_str().unwrap().contains("Waiting") {
+        if p["currentFile"].as_str().unwrap_or("").contains("Waiting") {
             ctx.active_scans.lock().unwrap().clear();
         }
     });
@@ -1011,7 +1011,7 @@ fn calibration_taken_later_goes_to_the_sets_that_waited_for_it() {
         let id = reviewed(&b);
         let matched = Mutex::new(Vec::new());
         let hears = Hears(|_: &str, p: &serde_json::Value| {
-            if let Some(name) = p["currentFile"].as_str().unwrap().strip_prefix("Matching calibration: ") {
+            if let Some(name) = p["currentFile"].as_str().unwrap_or("").strip_prefix("Matching calibration: ") {
                 matched.lock().unwrap().push(name.to_string());
             }
         });
@@ -1149,7 +1149,7 @@ fn a_cancel_during_the_follow_up_stops_only_that() {
     let kind = crate::services::compute_queue::ComputeJobKind::MasterBuild;
     let (permit, _) = ctx.compute_queue.acquire(kind, "another job", busy).unwrap();
     let hears = Hears(|_: &str, p: &serde_json::Value| {
-        if p["currentFile"].as_str().unwrap().starts_with("Analyzing") {
+        if p["currentFile"].as_str().unwrap_or("").starts_with("Analyzing") {
             active::cancel(b.db.path(), id);
         }
     });
@@ -1174,7 +1174,7 @@ fn an_analysis_cancelled_in_part_is_not_finished() {
     let id = b.scan();
     follow_up(&b, id, true, false, true);
     let hears = Hears(|_: &str, p: &serde_json::Value| {
-        let what = p["currentFile"].as_str().unwrap();
+        let what = p["currentFile"].as_str().unwrap_or("");
         if what.starts_with("Analyzing") && what.ends_with(".fits") {
             active::cancel(b.db.path(), id);
         }

@@ -120,6 +120,16 @@ text_enum! {
 }
 
 text_enum! {
+    /// The parts of reading a source, in their order.
+    ImportScanStep {
+        Listing => "listing",
+        Reading => "reading",
+        /// With frames the app has seen before.
+        Comparing => "comparing",
+    }
+}
+
+text_enum! {
     ImportMissingCalibration {
         Flat => "flat",
         Dark => "dark",
@@ -248,21 +258,6 @@ pub struct ImportRun {
     pub counts: ImportCounts,
 }
 
-/// The `import-progress` event. Files and bytes count the whole run, what an earlier start of it copied included.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportProgress {
-    pub run_id: i64,
-    pub phase: ImportRunStatus,
-    /// Files done, failed ones included.
-    pub current: i64,
-    pub total: i64,
-    pub bytes_done: i64,
-    pub bytes_total: i64,
-    /// Relative to the source.
-    pub current_file: String,
-}
-
 /// One frame of the source. The `skip` fields are row columns the screen has no use for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -362,6 +357,10 @@ pub struct ImportGroup {
     pub filter: Option<String>,
     pub count: i64,
     pub selected_count: i64,
+    /// Frames a tick can reach; a group is fully ticked when `selected_count` is this.
+    pub tickable_count: i64,
+    /// Every `known` of its frames, each once, in the order `ImportKnown` lists them.
+    pub known_kinds: Vec<ImportKnown>,
     pub total_exposure: f64,
     pub total_bytes: i64,
 }
@@ -423,17 +422,25 @@ pub struct ImportEdit {
     pub camera: Option<Option<String>>,
 }
 
-/// `import-progress`, at most about ten a second.
+/// `import-progress`, at most about ten a second. Files and bytes count the whole run, what an earlier start of it
+/// copied included.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportProgressEvent {
     pub run_id: i64,
     /// One of the active states.
     pub phase: ImportRunStatus,
+    /// What a `scanning` run is doing; `null` in the other phases.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub step: Option<ImportScanStep>,
+    /// Files done, failed ones included.
     pub current: i64,
+    /// 0 while the source is listed: not known yet.
     pub total: i64,
     pub bytes_done: i64,
     pub bytes_total: i64,
+    /// Relative to the source.
     pub current_file: Option<String>,
 }
 

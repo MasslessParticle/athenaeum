@@ -619,7 +619,7 @@ fn groups_are_ordered_and_page_their_own_items() {
 
     let conn = b.db.conn();
     let items = |group: &str, offset, limit| {
-        let p = plan::page(&conn, run, Some(group), offset, limit, &HashSet::new()).unwrap();
+        let p = plan::page(&conn, run, Some(group), false, offset, limit, &HashSet::new()).unwrap();
         (p.items.into_iter().map(|i| i.rel_path).collect::<Vec<_>>(), p.items_total)
     };
     assert_eq!(items(&m31.id, 0, 10), (vec!["3.fits".into(), "4.fits".into()], 2));
@@ -638,7 +638,7 @@ fn what_stands_in_the_way_is_said() {
     let text = |p: &Path| Some(p.to_string_lossy().into_owned());
     let blockers = |options: ImportOptions| {
         plan::set_options(&conn, run, &options).unwrap();
-        plan::page(&conn, run, None, 0, 0, &HashSet::new()).unwrap().blockers.join(" ")
+        plan::page(&conn, run, None, false, 0, 0, &HashSet::new()).unwrap().blockers.join(" ")
     };
     assert_eq!(blockers(b.options()), "");
     assert!(blockers(ImportOptions { library_path: None, ..b.options() }).contains("Choose a library folder"));

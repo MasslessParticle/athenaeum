@@ -174,7 +174,7 @@ impl Bench {
     }
 
     pub fn page(&self, run: i64) -> ImportPlanPage {
-        plan::page(&self.db.conn(), run, None, 0, 1000, &HashSet::new()).unwrap()
+        plan::page(&self.db.conn(), run, None, false, 0, 1000, &HashSet::new()).unwrap()
     }
 
     pub fn edit(&self, run: i64, rels: &[&str], edit: ImportEdit) -> Result<(), ApiError> {

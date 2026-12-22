@@ -15,6 +15,8 @@ export type ImportReviewReason = "no_type" | "type_conflict" | "no_target" | "no
 
 export type ImportSection = "review" | "new" | "known";
 
+export type ImportScanStep = "listing" | "reading" | "comparing";
+
 export type ImportMissingCalibration = "flat" | "dark";
 
 export type ImportTemplates = { light: string, flat: string, darkFlat: string, dark: string, bias: string, master: string, };
@@ -37,7 +39,11 @@ export type ImportSummary = { copied: number,
 /**
  * The same bytes were already at the destination; nothing was written.
  */
-adopted: number, skippedKnown: number, skippedUnticked: number, skippedReview: number, failed: number, bytes: number, secondCopied: number, secondFailed: number, 
+adopted: number, skippedKnown: number, skippedUnticked: number, skippedReview: number, failed: number, 
+/**
+ * Size of the copied files, adopted ones included.
+ */
+bytes: number, secondCopied: number, secondFailed: number, 
 /**
  * Every selected file was copied and checked, the second copy included.
  */
@@ -75,7 +81,15 @@ id: string, section: ImportSection, night: string | null,
 /**
  * Lights only: a target in a calibration frame's header means nothing.
  */
-target: string | null, frameType: ImageType | null, filter: string | null, count: number, selectedCount: number, totalExposure: number, totalBytes: number, };
+target: string | null, frameType: ImageType | null, filter: string | null, count: number, selectedCount: number, 
+/**
+ * Frames a tick can reach; a group is fully ticked when `selected_count` is this.
+ */
+tickableCount: number, 
+/**
+ * Every `known` of its frames, each once, in the order `ImportKnown` lists them.
+ */
+knownKinds: Array<ImportKnown>, totalExposure: number, totalBytes: number, };
 
 export type ImportFolder = { 
 /**
@@ -101,7 +115,23 @@ export type ImportProgressEvent = { runId: number,
 /**
  * One of the active states.
  */
-phase: ImportRunStatus, current: number, total: number, bytesDone: number, bytesTotal: number, currentFile: string | null, };
+phase: ImportRunStatus, 
+/**
+ * What a `scanning` run is doing; `null` in the other phases.
+ */
+step?: ImportScanStep | null, 
+/**
+ * Files done, failed ones included.
+ */
+current: number, 
+/**
+ * 0 while the source is listed: not known yet.
+ */
+total: number, bytesDone: number, bytesTotal: number, 
+/**
+ * Relative to the source.
+ */
+currentFile: string | null, };
 
 export type ImportCompleteEvent = { runId: number, status: ImportRunStatus, };
 

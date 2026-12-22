@@ -103,6 +103,9 @@ const COPIED: &str = "copy_status IN ('placed', 'cataloged')";
 const SECTION: &str = "CASE WHEN known != 'new' THEN 'known'
      WHEN reviewed = 0 AND review_reasons != '[]' THEN 'review' ELSE 'new' END";
 
+/// `ImportItem::can_be_ticked`, in SQL.
+const TICKABLE: &str = r#"(known != 'app_output' AND review_reasons NOT LIKE '%"unreadable"%')"#;
+
 /// The type, target and filter a group shows. A calibration frame's target, and a dark's or bias's filter, are what
 /// happened to be set in the capture program: grouping by them would only split one set of frames.
 const GROUP_TYPE: &str = "COALESCE(edit_type, image_type)";
@@ -159,6 +162,27 @@ pub fn update_options(conn: &Connection, run_id: i64, options: &ImportOptions) -
     conn.execute(
         "UPDATE import_runs SET library_path = ?2, second_copy_path = ?3, options = ?4 WHERE id = ?1",
         params![run_id, options.library_path, options.second_copy_path, serde_json::to_string(options)?],
+    )?;
+    Ok(())
+}
+
+/// Cancel a run no worker is on and that never started copying. `false` when its status is another one by now.
+pub fn cancel_unstarted(conn: &Connection, run_id: i64) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE import_runs SET status = 'cancelled', error = NULL, finished_at = ?2
+         WHERE id = ?1 AND status IN ('scanning', 'ready')",
+        params![run_id, now()],
+    )?;
+    Ok(changed == 1)
+}
+
+/// The worker of a run broke down and left it in an active state: store why. A copy becomes `interrupted`. A source
+/// read keeps `scanning`, which reads as interrupted without a worker, cannot be resumed and goes with the next read.
+pub fn break_off(conn: &Connection, run_id: i64, error: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE import_runs SET status = CASE status WHEN 'scanning' THEN status ELSE 'interrupted' END, error = ?2
+         WHERE id = ?1 AND status IN ('scanning', 'copying', 'cataloging', 'following_up')",
+        params![run_id, error],
     )?;
     Ok(())
 }
@@ -767,9 +791,10 @@ fn parse_group_id(group_id: &str) -> Option<GroupKey> {
 /// type and filter.
 pub fn groups(conn: &Connection, run_id: i64) -> Result<Vec<ImportGroup>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT section, night, target, type, flt, COUNT(*), SUM(selected), COALESCE(SUM(exptime), 0.0), SUM(size)
+        "SELECT section, night, target, type, flt, COUNT(*), SUM(selected), COALESCE(SUM(exptime), 0.0), SUM(size),
+                SUM(tickable), json_group_array(DISTINCT known)
          FROM (SELECT {SECTION} AS section, night, {GROUP_TARGET} AS target, {GROUP_TYPE} AS type,
-                      {GROUP_FILTER} AS flt, selected, exptime, size
+                      {GROUP_FILTER} AS flt, selected, exptime, size, {TICKABLE} AS tickable, known
                FROM import_items WHERE run_id = ?1)
          GROUP BY section, night, target, type, flt
          ORDER BY CASE section WHEN 'review' THEN 0 WHEN 'new' THEN 1 ELSE 2 END,
@@ -780,11 +805,13 @@ pub fn groups(conn: &Connection, run_id: i64) -> Result<Vec<ImportGroup>> {
     ))?;
     let rows = stmt.query_map([run_id], |r| {
         let key: GroupKey = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
-        Ok((key, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+        Ok((key, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get::<_, String>(10)?))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (key, count, selected_count, total_exposure, total_bytes) = row?;
+        let (key, count, selected_count, total_exposure, total_bytes, tickable_count, known) = row?;
+        let mut known_kinds: Vec<ImportKnown> = serde_json::from_str(&known).context("a stored `known` is unknown")?;
+        known_kinds.sort_by_key(|k| *k as u8);
         out.push(ImportGroup {
             id: serde_json::to_string(&key)?,
             section: key.0,
@@ -794,6 +821,8 @@ pub fn groups(conn: &Connection, run_id: i64) -> Result<Vec<ImportGroup>> {
             filter: key.4,
             count,
             selected_count,
+            tickable_count,
+            known_kinds,
             total_exposure,
             total_bytes,
         });
@@ -813,10 +842,12 @@ pub fn group_item_ids(conn: &Connection, run_id: i64, group_id: &str) -> Result<
 }
 
 /// One page of a run's items, or of one group's, in the order they were taken, and how many there are in all.
+/// `failed_only`: those whose copy or second copy failed.
 pub fn page_items(
     conn: &Connection,
     run_id: i64,
     group_id: Option<&str>,
+    failed_only: bool,
     offset: i64,
     limit: i64,
 ) -> Result<(Vec<ImportItem>, i64)> {
@@ -839,6 +870,9 @@ pub fn page_items(
             Box::new(frame_type),
             Box::new(filter),
         ]);
+    }
+    if failed_only {
+        condition.push_str(" AND (copy_status = 'failed' OR second_status IS 'failed')");
     }
     let total = conn.query_row(
         &format!("SELECT COUNT(*) FROM import_items WHERE {condition}"),

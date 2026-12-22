@@ -569,17 +569,19 @@ fn library_sample(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
 
 // ---- the overview ----
 
-/// The plan with one page of its items: of `group_id`, or of the whole run. `limit` 0 gives the overview alone.
+/// The plan with one page of its items: of `group_id`, or of the whole run, all or the failed ones. `limit` 0 gives the
+/// overview alone.
 pub fn page(
     conn: &Connection,
     run_id: i64,
     group_id: Option<&str>,
+    failed_only: bool,
     offset: i64,
     limit: i64,
     running: &HashSet<i64>,
 ) -> Result<ImportPlanPage, ApiError> {
     let run = db::get_run(conn, run_id, running)?.ok_or_else(|| no_such_import(run_id))?;
-    let (items, items_total) = db::page_items(conn, run_id, group_id, offset, limit.min(MAX_PAGE))?;
+    let (items, items_total) = db::page_items(conn, run_id, group_id, failed_only, offset, limit.min(MAX_PAGE))?;
     let destinations = db::selected_destinations(conn, run_id)?;
     let (library, second) = roots(&run);
     let folders = folder_tree(&destinations, library);
