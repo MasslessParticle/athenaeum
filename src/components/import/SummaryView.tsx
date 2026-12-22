@@ -51,8 +51,15 @@ export function SummaryView({ run, retried, busy, error, onRetry, onAnother, onR
 
       {failed > 0 && <Failures run={run} total={failed} retried={retried && !busy} />}
       {s && s.followUpErrors.length > 0 && (
-        <Card className="!px-6" title="Steps after the copy that failed" subtitle="The copied files are not affected.">
-          <ul className="flex flex-col gap-1 text-[12px] text-warning">{s.followUpErrors.map((e, n) => <li key={n}>{e}</li>)}</ul>
+        <Card className="!px-6" title="After the copy" subtitle="What did not go as planned. The copied files are not affected.">
+          <ul className="flex flex-col gap-1 text-[12px] text-warning">
+            {s.followUpErrors.map((e, n) => (
+              <li key={n} className="break-words">
+                {e}
+                {NO_SET.test(e) && <> <Link to="/excluded" className="text-accent hover:underline">Show and correct</Link></>}
+              </li>
+            ))}
+          </ul>
         </Card>
       )}
       {s && s.lightsWithoutCalibration.length > 0 && <Uncalibrated sets={s.lightsWithoutCalibration} />}
@@ -60,6 +67,9 @@ export function SummaryView({ run, retried, busy, error, onRetry, onAnother, onR
     </div>
   );
 }
+
+/** The one remark with a page of its own; the texts are `import::follow_up`'s. Without a match only the link is missing. */
+const NO_SET = /in no frame set/;
 
 /** Said beside the yes: frames that stay on the card alone are the ones a wipe would lose. */
 function notCopied(s: ImportSummary | null): string {

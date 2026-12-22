@@ -361,6 +361,44 @@ it('offers an interrupted import before anything else and resumes it', async () 
   expect(backend.calls('resume_import')).toEqual([{ runId: 1, retryFailed: false }]);
 });
 
+it('does not ask for the source when an import stopped after the copy', async () => {
+  backend.runs = [makeRun(1, 'interrupted', { counts: counts() })];
+  page();
+  expect(await screen.findByText('This import stopped after the copy, before it was finished')).toBeTruthy();
+  expect(screen.getByText(/All 5 files are copied and checked.*does not need the source/)).toBeTruthy();
+  expect(screen.queryByText(/Make sure both folders are connected/)).toBeNull();
+  expect(await button('Resume')).toBeTruthy();
+  fireEvent.click(await button('Import another folder'));
+  expect(await screen.findByText(/An earlier import stopped after the copy, before it was finished/)).toBeTruthy();
+});
+
+it('says what the steps after the copy are at, and that the files are safe by then', async () => {
+  backend.runs = [makeRun(1, 'following_up', { counts: counts() })];
+  page();
+  expect(await screen.findByText(/The files are copied; what is left does not need the source/)).toBeTruthy();
+  act(() => backend.emit('import-progress', {
+    runId: 1, phase: 'following_up', step: null, current: 1, total: 2, bytesDone: 9, bytesTotal: 9, currentFile: 'Matching calibration: M 31',
+  }));
+  expect(screen.getByText('Matching calibration: M 31')).toBeTruthy();
+  // Two frame sets, not two files.
+  expect(screen.getByText('1').parentElement?.textContent).toBe('1 of 2');
+  fireEvent.click(await button('Cancel the rest'));
+  expect(await screen.findByText('Stopping the import…')).toBeTruthy();
+  expect(backend.calls('cancel_import')).toHaveLength(1);
+});
+
+it('keeps the answer about the copy when a later step did not go as planned', async () => {
+  backend.runs = [makeRun(1, 'done', {
+    counts: counts(),
+    summary: summary({ followUpErrors: ['1 light is in no frame set: it has no usable coordinates or no date.', 'Not done because the import was cancelled: analyzing the lights.'] }),
+  })];
+  page();
+  expect(await screen.findByText(/Yes, all 5 selected files/)).toBeTruthy();
+  expect(screen.getByText(/The copied files are not affected/)).toBeTruthy();
+  const links = screen.getAllByRole('link', { name: 'Show and correct' });
+  expect(links.map((l) => l.getAttribute('href'))).toEqual(['/excluded']);
+});
+
 it('calls a folder that was imported before done, not blocked', async () => {
   review([makeItem(1, { known: 'imported_before', selected: false })]);
   backend.blockers = ['No frames are ticked.'];

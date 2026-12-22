@@ -8,8 +8,8 @@ import { InterruptedView } from '../components/import/InterruptedView';
 import { RunningView } from '../components/import/RunningView';
 import { SourcePanel } from '../components/import/SourcePanel';
 import { SummaryView } from '../components/import/SummaryView';
-import { errorText, plural } from '../components/import/importFormat';
-import { filesLeft, modeOf } from '../components/import/runState';
+import { errorText } from '../components/import/importFormat';
+import { modeOf, stoppedText } from '../components/import/runState';
 import { Button, Card } from '../components/ui';
 import { useImportReview } from '../hooks/useImportReview';
 import { useImportRun, type ImportRunApi } from '../hooks/useImportRun';
@@ -43,7 +43,7 @@ export default function Import() {
           {state.interrupted && mode !== 'interrupted' && mode !== 'running' && (
             <div className="mb-3 flex shrink-0 items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-[12.5px] text-content">
               <span className="min-w-0 flex-1 truncate" title={state.interrupted.sourcePath}>
-                An earlier import stopped with {plural(filesLeft(state.interrupted), 'file')} left: <span className="font-mono text-[11.5px]">{state.interrupted.sourcePath}</span>
+                An earlier import {stoppedText(state.interrupted)}: <span className="font-mono text-[11.5px]">{state.interrupted.sourcePath}</span>
               </span>
               <Button onClick={() => state.show(state.interrupted!.id)}>Show it</Button>
             </div>

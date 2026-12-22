@@ -1,5 +1,10 @@
 // Which import the page shows, and in which of its forms.
 import type { ImportRun, ImportRunStatus } from '../../types/import';
+import { plural } from './importFormat';
+
+/** How far a stopped import came, to follow "This import". */
+export const stoppedText = (r: ImportRun): string =>
+  filesLeft(r) > 0 ? `stopped with ${plural(filesLeft(r), 'file')} left` : 'stopped after the copy, before it was finished';
 
 export type ImportMode = 'setup' | 'running' | 'interrupted' | 'summary';
 

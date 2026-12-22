@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { api } from '../api';
 import { listImports } from '../api/import';
-import { filesLeft, hasStarted } from '../components/import/runState';
+import { hasStarted, stoppedText } from '../components/import/runState';
 import { plural } from '../components/import/importFormat';
 import { useNotifications, type NotifyInput } from '../contexts/NotificationContext';
 import type { ImportCompleteEvent, ImportRun } from '../types/import';
@@ -14,13 +14,13 @@ export function importNotice(run: ImportRun): NotifyInput | null {
   if (run.status === 'done') {
     const good = run.summary?.allVerified ?? false;
     const detail = [run.counts.failed > 0 && `${plural(run.counts.failed, 'file')} failed`, run.summary?.secondFailed && `${plural(run.summary.secondFailed, 'second copy', 'second copies')} failed`,
-      run.summary?.followUpErrors.length && 'some steps after the copy failed', run.sourcePath].filter(Boolean).join(' · ');
+      run.summary?.followUpErrors.length && 'not everything after the copy went as planned', run.sourcePath].filter(Boolean).join(' · ');
     return good
       ? { ...base, title: `Import finished: ${copied}`, detail, tone: 'success' }
       : { ...base, title: `Import finished, but not every file was copied: ${run.counts.copied} of ${run.counts.selected}`, detail, tone: 'warning', hasErrors: true };
   }
   if (run.status === 'interrupted' && hasStarted(run)) {
-    return { ...base, title: `Import interrupted: ${plural(filesLeft(run), 'file')} left`, detail: run.error ?? run.sourcePath, tone: 'warning', hasErrors: true };
+    return { ...base, title: `An import ${stoppedText(run)}`, detail: run.error ?? run.sourcePath, tone: 'warning', hasErrors: true };
   }
   if (run.status === 'failed') {
     return { ...base, title: hasStarted(run) ? 'Import failed' : 'The import folder could not be read', detail: run.error ?? run.sourcePath, tone: 'warning', hasErrors: true };

@@ -27,6 +27,8 @@ export function RunningView({ run, progress, samples, cancelling, lost, onCancel
   const byBytes = copying && now !== null && now.bytesTotal > 0;
   const percent = byBytes ? (now.bytesDone / now.bytesTotal) * 100 : total > 0 ? (done / total) * 100 : 0;
   const left = byBytes ? secondsLeft(samples, now.bytesTotal) : null;
+  // After the copy the counts are of frames or of frame sets, as the line below them says.
+  const unit = copying ? ' files' : run.status === 'cataloging' ? ' frames' : '';
 
   return (
     <Card className="mx-auto w-full max-w-[720px] !px-6 !py-5">
@@ -40,14 +42,14 @@ export function RunningView({ run, progress, samples, cancelling, lost, onCancel
 
       <div className="mt-5" aria-live="off">
         <ProgressBar percent={percent} className="!h-2" />
-        <div className="mt-2 flex flex-wrap justify-between gap-x-4 text-[12.5px] tabular-nums text-content-muted">
+        <div className="mt-2 flex min-h-[19px] flex-wrap justify-between gap-x-4 text-[12.5px] tabular-nums text-content-muted">
           <span>
-            {total > 0 && <><span className="font-semibold text-content">{count(done)}</span> of {count(total)} {copying ? 'files' : 'frames'}</>}
+            {total > 0 && <><span className="font-semibold text-content">{count(done)}</span> of {count(total)}{unit}</>}
             {byBytes && <span className="ml-3">{formatSize(now.bytesDone)} of {formatSize(now.bytesTotal)}</span>}
           </span>
           <span>{left !== null && !cancelling ? timeLeftText(left) : ''}</span>
         </div>
-        <p className="mt-1 h-4 truncate font-mono text-[11px] text-content-faint" title={now?.currentFile ?? undefined}>{now?.currentFile ?? ''}</p>
+        <p className={`mt-1 h-[18px] truncate ${run.status === 'following_up' ? 'text-[12px] text-content-muted' : 'font-mono text-[11px] text-content-faint'}`} title={now?.currentFile ?? undefined}>{now?.currentFile ?? ''}</p>
       </div>
 
       <ol className="mt-4 flex flex-col gap-1.5 border-t border-line pt-4 text-[12.5px]">
@@ -65,8 +67,8 @@ export function RunningView({ run, progress, samples, cancelling, lost, onCancel
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         {lost
           ? <p role="alert" className="min-w-0 flex-1 text-[12px] text-warning">Athenaeum does not answer, so these numbers may be old. Trying again every few seconds. The originals are safe.</p>
-          : <p className="text-[12px] text-content-faint">You can leave this page. The import goes on.</p>}
-        <Button disabled={cancelling || lost} onClick={onCancel}>Cancel import</Button>
+          : <p className="min-w-0 flex-1 text-[12px] text-content-faint">You can leave this page. The import goes on.{!copying && ' The files are copied; what is left does not need the source.'}</p>}
+        <Button disabled={cancelling || lost} onClick={onCancel}>{copying ? 'Cancel import' : 'Cancel the rest'}</Button>
       </div>
     </Card>
   );

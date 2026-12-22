@@ -2,7 +2,7 @@ import { PauseCircle } from 'lucide-react';
 import type { ImportRun } from '../../types/import';
 import { Button, Card, ProgressBar } from '../ui';
 import { count, plural } from './importFormat';
-import { filesLeft } from './runState';
+import { filesLeft, stoppedText } from './runState';
 
 /** An import that stopped part-way: what is done, what is left, and Resume. */
 export function InterruptedView({ run, busy, error, onResume, onAnother }: {
@@ -20,12 +20,12 @@ export function InterruptedView({ run, busy, error, onResume, onAnother }: {
         <PauseCircle size={26} className="mt-0.5 shrink-0 text-warning" />
         <div className="min-w-0 flex-1">
           <h3 className="text-[18px] font-semibold leading-snug text-content">
-            {left > 0 ? `This import stopped with ${plural(left, 'file')} left` : 'This import stopped before it was finished'}
+            This import {stoppedText(run)}
           </h3>
           <p className="mt-1 text-[12.5px] text-content-muted">
             {left > 0
               ? `${count(copied)} of ${plural(selected, 'file')} are copied and checked. Resume copies only the rest.`
-              : `All ${plural(copied, 'file')} are copied and checked. Resume finishes adding them to the catalog.`}
+              : `All ${plural(copied, 'file')} are copied and checked. Resume does the rest: the catalog, the objects and their calibration. It does not need the source.`}
             {failed > 0 && ` ${plural(failed, 'file')} failed; you can try ${failed === 1 ? 'it' : 'them'} again when the rest is done.`}
           </p>
           <ProgressBar percent={selected > 0 ? (copied / selected) * 100 : 0} className="mt-4 !h-2" />
@@ -36,7 +36,7 @@ export function InterruptedView({ run, busy, error, onResume, onAnother }: {
             <dt className="text-content-faint">To</dt>
             <dd className="break-all font-mono text-[11.5px] text-content">{run.libraryPath}</dd>
           </dl>
-          {!run.error && !error && <p className="mt-2 text-[12px] text-content-faint">Make sure both folders are connected before you resume.</p>}
+          {left > 0 && !run.error && !error && <p className="mt-2 text-[12px] text-content-faint">Make sure both folders are connected before you resume.</p>}
           {error && <p role="alert" className="mt-3 text-[12.5px] text-error">{error}</p>}
           <div className="mt-4 flex flex-wrap gap-2">
             <Button variant="primary" className="!px-4 !py-1.5 !text-[13px]" disabled={busy} onClick={onResume}>

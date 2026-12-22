@@ -31,7 +31,7 @@ it('tells of an import that ended while the user was elsewhere', async () => {
   });
   await end('interrupted');
   await waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
-  expect(notify.mock.calls[1][0].title).toBe('Import interrupted: 2 files left');
+  expect(notify.mock.calls[1][0].title).toBe('An import stopped with 2 files left');
 });
 
 it('stays quiet on the import page, for a cancel, and for a folder that was only read', async () => {
