@@ -370,6 +370,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_second_copy_goes_through_the_routes() {
+        let mut host = Host::new();
+        write_light(&host.root.join("card/L_1.fits"), 1, false);
+        // Not allowed, though its name begins like that of a folder that is.
+        std::fs::create_dir(host.root.join("card2")).unwrap();
+        let args = json!({ "sourcePath": host.path("card"), "libraryPath": host.path("library") });
+        let run = host.call("scan_import_source", args).await;
+        host.until_complete().await;
+        let mut options = run["options"].clone();
+        options["followUp"] = json!({ "group": false, "matchCalibration": false, "analyze": false });
+        options["secondCopyPath"] = json!(host.path("card2"));
+        let set = |options: &Value| json!({ "runId": run["id"], "options": options });
+        assert_eq!(host.refused("set_import_options", set(&options)).await, StatusCode::FORBIDDEN);
+
+        // Inside the library, which is allowed and still no place for it: told as the second folder's blocker.
+        std::fs::create_dir(host.root.join("library/inside")).unwrap();
+        options["secondCopyPath"] = json!(host.path("library/inside"));
+        let page = host.call("set_import_options", set(&options)).await;
+        assert_eq!(page["secondBlockers"].as_array().unwrap().len(), 1, "{page}");
+        assert_eq!(page["blockers"], page["secondBlockers"]);
+        let start = json!({ "runId": run["id"] });
+        assert!(host.refused("start_import", start.clone()).await.is_client_error());
+        options["secondCopyPath"] = Value::Null;
+        assert_eq!(host.call("set_import_options", set(&options)).await["blockers"], json!([]));
+
+        // A run made when more was allowed.
+        let db = rusqlite::Connection::open(host.root.join("catalog.db")).unwrap();
+        let stored = options.to_string().replace("\"secondCopyPath\":null", &format!("\"secondCopyPath\":{}", json!(host.path("card2"))));
+        db.execute("UPDATE import_runs SET options = ?1", [stored]).unwrap();
+        assert_eq!(host.refused("start_import", start).await, StatusCode::FORBIDDEN);
+        db.execute("UPDATE import_runs SET status = 'interrupted', started_at = created_at", []).unwrap();
+        let resume = json!({ "runId": run["id"], "retryFailed": false });
+        assert_eq!(host.refused("resume_import", resume).await, StatusCode::FORBIDDEN);
+        assert_eq!(std::fs::read_dir(host.root.join("card2")).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
     async fn a_cancel_answers_json_and_a_strange_path_is_forbidden() {
         let mut host = Host::new();
         write_light(&host.root.join("card/L_1.fits"), 1, false);
