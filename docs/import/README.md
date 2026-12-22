@@ -25,13 +25,30 @@ After a copy the worker then starts the content index, as a scan the user starts
 | ---- | ---- |
 | is being worked on | the flag is set; the worker ends it, with `import-complete` |
 | never started (`ready`, or a source read nobody is on) | ends as `cancelled` at once, with `import-complete` |
-| stopped part-way | a worker finishes what was placed (catalog, follow-up) and ends it as `cancelled` |
+| stopped part-way, also for its second copies | a worker finishes what was placed (catalog, follow-up) and ends it as `cancelled` |
 | is `cancelled` | nothing |
 | is `done` or `failed` | refused, 409 |
 
 `import-progress` comes at most about ten times a second, also while the source is read, where the reader reports every
 file from many threads: `ScanMeter` thins those and never counts backwards within a step. `step` (`listing`, `reading`,
 `comparing`) is set while `scanning` only.
+
+## Second copies and past imports
+
+The contract's section "The second copy" has the rules. What to know when working on it:
+
+- `run::copies` is both phases; `copy::Side` says which folder an I/O error belongs to, and `run::judge` makes a bad file
+  or the end of the phase of it. `CopyEnd::SecondInterrupted` is the one end after which the run goes on to the catalog.
+- **"Only second copies are left"** is asked in two ways. `db::needs_library` (nothing to copy, nothing placed and not
+  cataloged) decides whether a resume may be refused for the second folder, holds the scan root and checks the library's
+  rules. `counts.toCatalog == 0` decides whether the catalog and the follow-up are left out.
+- **The list of past imports is `list_imports`**, one row per run that ever copied something. All counts come from one
+  grouped query over `idx_import_items_counts`; a test lists 500 runs with 100 000 items in under 2 s.
+- **On screen** the past imports are `/import?past` (the list) and `/import?past=<id>` (one of them). The page below stays
+  mounted, so a review with its ticks and open groups is as it was left. While an import runs a past one can only be
+  looked at: there is one import at a time.
+- **"The card is no longer needed"** is only said when `counts.copied` is `counts.selected`, read after the library phase
+  ended: `useImportRun` reads the runs again at the first progress event with `place: "second"`.
 
 ## Rules that bite
 
