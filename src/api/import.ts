@@ -13,13 +13,14 @@ export async function scanImportSource(sourcePath: string, libraryPath?: string 
 
 export async function getImportPlan(
   runId: number,
-  page: { groupId?: string; offset: number; limit: number } = { offset: 0, limit: 0 },
+  page: { groupId?: string; failedOnly?: boolean; offset: number; limit: number } = { offset: 0, limit: 0 },
 ): Promise<ImportPlanPage> {
   return api.invoke<ImportPlanPage>('get_import_plan', {
     runId,
     groupId: page.groupId ?? null,
     offset: page.offset,
     limit: page.limit,
+    failedOnly: page.failedOnly ?? false,
   });
 }
 

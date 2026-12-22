@@ -1,7 +1,9 @@
 import { vi } from 'vitest';
 import { api } from '../api';
+import { canBeTicked } from '../components/import/importFormat';
 import { DEFAULT_IMPORT_TEMPLATES } from '../types/import';
 import type {
+  ImportKnown,
   ImportEdit, ImportGroup, ImportItem, ImportOptions, ImportPlanPage, ImportRun, ImportRunStatus, ImportSection,
 } from '../types/import';
 import { routeInvoke } from './apiMock';
@@ -34,7 +36,8 @@ export function makeRun(id: number, status: ImportRunStatus, over: Partial<Impor
   };
 }
 
-const sectionOf = (i: ImportItem): ImportSection => (i.known !== 'new' ? 'known' : i.reviewReasons.length > 0 ? 'review' : 'new');
+const sectionOf = (i: ImportItem): ImportSection => (i.known !== 'new' ? 'known' : i.reviewReasons.length > 0 && !i.reviewed ? 'review' : 'new');
+const KINDS: ImportKnown[] = ['new', 'in_catalog', 'rejected', 'imported_before', 'duplicate_in_source', 'app_output'];
 const ORDER: ImportSection[] = ['review', 'new', 'known'];
 
 export class ImportBackend {
@@ -50,7 +53,7 @@ export class ImportBackend {
     const own: Record<string, (args: any) => unknown> = {
       list_imports: () => structuredClone(this.runs),
       get_import_options: () => structuredClone(this.options),
-      get_import_plan: (a) => this.plan(a.runId, a.groupId, a.offset, a.limit),
+      get_import_plan: (a) => this.plan(a.runId, a.groupId, a.offset, a.limit, a.failedOnly),
       edit_import_items: (a) => { this.edit(a); return this.plan(a.runId); },
       set_import_options: (a) => {
         this.options = a.options;
@@ -95,18 +98,22 @@ export class ImportBackend {
 
   groupId(i: ImportItem): string {
     const type = i.editType ?? i.imageType;
-    return JSON.stringify([sectionOf(i), i.night, type === 'Light' ? i.editObject ?? i.object : null, type, i.editFilter ?? i.filter]);
+    const target = type === null || type === 'Light' || type === 'MasterLight' ? i.editObject ?? i.object : null;
+    const filter = target !== null || type === null || /^(Master)?(Light|Flat)$/.test(type) ? i.editFilter ?? i.filter : null;
+    return JSON.stringify([sectionOf(i), i.night, target, type, filter]);
   }
 
-  plan(runId: number, groupId: string | null = null, offset = 0, limit = 0): ImportPlanPage {
+  plan(runId: number, groupId: string | null = null, offset = 0, limit = 0, failedOnly = false): ImportPlanPage {
     const run = this.run(runId);
     const groups = new Map<string, ImportGroup>();
     for (const i of this.items) {
       const id = this.groupId(i);
       const [section, night, target, frameType, filter] = JSON.parse(id);
-      const g = groups.get(id) ?? { id, section, night, target, frameType, filter, count: 0, selectedCount: 0, totalExposure: 0, totalBytes: 0 };
+      const g: ImportGroup = groups.get(id) ?? { id, section, night, target, frameType, filter, count: 0, selectedCount: 0, tickableCount: 0, knownKinds: [], totalExposure: 0, totalBytes: 0 };
       g.count += 1;
       g.selectedCount += i.selected ? 1 : 0;
+      g.tickableCount += canBeTicked(i) ? 1 : 0;
+      g.knownKinds = KINDS.filter((k) => k === i.known || g.knownKinds.includes(k));
       g.totalExposure += i.exptime ?? 0;
       g.totalBytes += i.size;
       groups.set(id, g);
@@ -117,7 +124,8 @@ export class ImportBackend {
       ...run.counts, found: this.items.length, selected: ticked.length, known: this.items.filter((i) => i.known !== 'new').length,
       needsReview: this.items.filter((i) => sectionOf(i) === 'review').length,
     };
-    const wanted = this.items.filter((i) => groupId === null || this.groupId(i) === groupId);
+    const wanted = this.items.filter((i) => (groupId === null || this.groupId(i) === groupId)
+      && (!failedOnly || i.copyStatus === 'failed' || i.secondStatus === 'failed'));
     return structuredClone({
       run,
       groups: [...groups.values()].sort((a, b) => ORDER.indexOf(a.section) - ORDER.indexOf(b.section)),
@@ -137,6 +145,8 @@ export class ImportBackend {
       if (edit.frameType !== undefined) {
         i.editType = edit.frameType;
         i.reviewReasons = i.reviewReasons.filter((r) => r !== 'type_conflict' && r !== 'no_type');
+        // A frame that turns out to be a light is then asked for its target.
+        if (edit.frameType === 'Light' && !(i.editObject ?? i.object) && !i.reviewReasons.includes('no_target')) i.reviewReasons.push('no_target');
       }
       if (edit.target !== undefined) {
         i.editObject = edit.target;
@@ -145,7 +155,7 @@ export class ImportBackend {
       if (edit.filter !== undefined) i.editFilter = edit.filter;
       if (edit.camera !== undefined) i.editInstrume = edit.camera;
       if (wasWaiting && i.reviewReasons.length === 0) i.selected = true;
-      if (typeof edit.selected === 'boolean') i.selected = edit.selected && i.known !== 'app_output';
+      if (typeof edit.selected === 'boolean' && canBeTicked(i)) { i.selected = edit.selected; i.reviewed ||= edit.selected; }
     }
   }
 }

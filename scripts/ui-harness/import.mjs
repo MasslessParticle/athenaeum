@@ -3,7 +3,7 @@
 // groups, a template changes the folders, an import runs and reports by events.
 //   HARNESS_SCENARIO=import npm run ui:harness, then http://localhost:1430/import
 // `POST http://127.0.0.1:8790/api/harness_import {"state": …}` puts it into a state (then reload the page): empty, reading,
-// ready, blocked, running, done, failures, cancelled, interrupted, zero, big (10 000 frames).
+// ready, blocked, running, done, failures, cancelled, interrupted, zero, big (7 576 frames).
 // Shapes: `src/types/import.ts`. The rules here are a sketch of `import::plan`; the page is what is looked at.
 import zlib from 'node:zlib';
 
@@ -63,7 +63,8 @@ function card(perFilter = 1) {
 const type = (i) => i.editType ?? i.imageType;
 const lightish = (t) => t === null || t === 'Light' || t === 'MasterLight';
 const section = (i) => (i.known !== 'new' ? 'known' : !i.reviewed && i.reviewReasons.length ? 'review' : 'new');
-const keyOf = (i) => JSON.stringify([section(i), i.night, lightish(type(i)) ? i.editObject ?? i.object : null, type(i), lightish(type(i)) || /Flat$/.test(type(i)) && type(i) !== 'DarkFlat' ? i.editFilter ?? i.filter : null]);
+const keyOf = (i) => JSON.stringify([section(i), i.night, lightish(type(i)) ? i.editObject ?? i.object : null, type(i), lightish(type(i)) || ['Flat', 'MasterFlat'].includes(type(i)) ? i.editFilter ?? i.filter : null]);
+const KINDS = ['new', 'in_catalog', 'rejected', 'imported_before', 'duplicate_in_source', 'app_output'];
 const ORDER = ['Light', 'Flat', 'DarkFlat', 'Dark', 'Bias'];
 /** Missing values come last. */
 const last = (a, b) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a.localeCompare(b));
@@ -146,14 +147,14 @@ export function importHandlers(emit) {
     createdAt: new Date().toISOString(), startedAt: null, finishedAt: null, computerTimeZone: 'America/Denver', ...over,
   });
 
-  function page(r, groupId = null, offset = 0, limit = 0) {
+  function page(r, groupId = null, offset = 0, limit = 0, failedOnly = false) {
     const groups = new Map();
     const folders = new Map();
     for (const i of r.status === 'scanning' ? [] : items) {
       const id = keyOf(i);
       const [sec, night, target, frameType, filter] = JSON.parse(id);
-      const g = groups.get(id) ?? { id, section: sec, night, target, frameType, filter, count: 0, selectedCount: 0, totalExposure: 0, totalBytes: 0 };
-      g.count += 1; g.selectedCount += i.selected ? 1 : 0; g.totalExposure += i.exptime ?? 0; g.totalBytes += i.size;
+      const g = groups.get(id) ?? { id, section: sec, night, target, frameType, filter, count: 0, selectedCount: 0, tickableCount: 0, knownKinds: [], totalExposure: 0, totalBytes: 0 };
+      g.count += 1; g.selectedCount += i.selected ? 1 : 0; g.tickableCount += tickable(i) ? 1 : 0; g.knownKinds = KINDS.filter((k) => k === i.known || g.knownKinds.includes(k)); g.totalExposure += i.exptime ?? 0; g.totalBytes += i.size;
       groups.set(id, g);
       i.destRel = tickable(i) ? destination(i, r.options.templates) : null;
       if (!i.selected) continue;
@@ -165,12 +166,12 @@ export function importHandlers(emit) {
     const sections = ['review', 'new', 'known'];
     const sorted = [...groups.values()].sort((a, b) => sections.indexOf(a.section) - sections.indexOf(b.section) || last(a.night, b.night)
       || last(a.target, b.target) || ORDER.indexOf(a.frameType) - ORDER.indexOf(b.frameType) || String(a.filter).localeCompare(String(b.filter)));
-    const of = groupId === null ? items : items.filter((i) => keyOf(i) === groupId);
+    const of = items.filter((i) => (groupId === null || keyOf(i) === groupId) && (!failedOnly || i.copyStatus === 'failed'));
     const required = items.filter((i) => i.selected).reduce((n, i) => n + i.size, 0) * 1.01;
     const free = r.blocked ? 6.2 * GB : 1430 * GB;
     const blockers = r.status !== 'ready' ? [] : [
       !items.some((i) => i.selected) && 'No frames are ticked.', !r.options.libraryPath && 'Choose a library folder.',
-      required > free && 'There is not enough free space for the ticked frames.',
+      required > free && `There is not enough free space for the ticked frames: the library needs ${(required / GB).toFixed(1)} GB and has 6.2 GB.`,
     ].filter(Boolean);
     return {
       run: view(r), groups: sorted, folders: [...folders.values()].sort((a, b) => a.path.localeCompare(b.path)),
@@ -230,7 +231,7 @@ export function importHandlers(emit) {
         const r = newRun('scanning');
         runs = [r];
         let n = 60;
-        timer = setInterval(() => { n = Math.min(items.length - 40, n + 1); emit('import-progress', { runId: r.id, phase: 'scanning', current: n, total: items.length, bytesDone: 0, bytesTotal: 0, currentFile: items[n].relPath }); }, 200);
+        timer = setInterval(() => { n = Math.min(items.length - 40, n + 1); emit('import-progress', { runId: r.id, phase: 'scanning', step: 'reading', current: n, total: items.length, bytesDone: 0, bytesTotal: 0, currentFile: items[n].relPath }); }, 200);
         break;
       }
       case 'ready': case 'big': runs = [newRun('ready')]; break;
@@ -240,11 +241,11 @@ export function importHandlers(emit) {
       case 'done': runs = [newRun('done', started)]; copied(chosen.length); summarize(runs[0], 'done'); break;
       case 'failures':
         runs = [newRun('done', started)]; copied(chosen.length);
-        [['the file changed since the review', 12], ['the copy did not match the original twice in a row', 61], ['Access is denied. (os error 5)', 62]].forEach(([error, n]) => Object.assign(chosen[n], { copyStatus: 'failed', error }));
+        [['The file has changed since the review.', 12], ['The copy differed from the original twice. The library’s drive may be failing.', 61], ['The file could not be read: Access is denied. (os error 5)', 62]].forEach(([error, n]) => Object.assign(chosen[n], { copyStatus: 'failed', error }));
         summarize(runs[0], 'done'); runs[0].summary.followUpErrors = ['NGC 1499 could not be analyzed: the star detector found no stars in 2 frames'];
         break;
       case 'cancelled': runs = [newRun('cancelled', started)]; copied(80); summarize(runs[0], 'cancelled'); break;
-      case 'interrupted': runs = [newRun('interrupted', { ...started, error: `The source folder ${SOURCE} is not there.` })]; copied(80); break;
+      case 'interrupted': runs = [newRun('interrupted', { ...started, error: `The source folder ${SOURCE} is not available (The system cannot find the path specified). Connect it again and resume; what was copied stays.` })]; copied(80); break;
       default: throw new Error(`no such state: ${state}`);
     }
     return state;
@@ -255,7 +256,7 @@ export function importHandlers(emit) {
     harness_import: ({ state }) => setState(state),
     list_imports: () => runs.map(view),
     get_import_options: () => options,
-    get_import_plan: ({ runId, groupId, offset, limit }) => page(run(runId), groupId, offset, Math.min(limit, 2000)),
+    get_import_plan: ({ runId, groupId, offset, limit, failedOnly }) => page(run(runId), groupId, offset, Math.min(limit, 2000), failedOnly),
     set_import_options: ({ runId, options: next }) => {
       checkTemplates(next.templates);
       options = next;
@@ -283,10 +284,12 @@ export function importHandlers(emit) {
       const r = newRun('scanning', { sourcePath });
       items = card();
       runs = [r, ...runs.filter((x) => x.startedAt)];
+      const steps = ['listing', 'reading', 'comparing'];
       let n = 0;
       timer = setInterval(() => {
-        n += 6;
-        if (n < items.length) { emit('import-progress', { runId: r.id, phase: 'scanning', current: n, total: items.length, bytesDone: 0, bytesTotal: 0, currentFile: items[n].relPath }); return; }
+        n += steps[0] === 'listing' ? 40 : 8;
+        if (n >= items.length) { steps.shift(); n = 1; }
+        if (steps.length) { emit('import-progress', { runId: r.id, phase: 'scanning', step: steps[0], current: n, total: steps[0] === 'listing' ? 0 : items.length, bytesDone: 0, bytesTotal: 0, currentFile: items[n].relPath }); return; }
         clearInterval(timer);
         r.status = 'ready';
         emit('import-complete', { runId: r.id, status: 'ready' });

@@ -17,8 +17,6 @@ export function useImportReview(run: ImportRun | null) {
   const [edited, setEdited] = useState(false);
   /** The frame in the details, kept when its group closes or it moves to a closed one. */
   const [kept, setKept] = useState<{ item: ImportItem; groupId: string } | null>(null);
-  /** Group → ticked frames after "tick all": with frames that cannot be ticked, that is as full as it gets. */
-  const [fullAt, setFullAt] = useState<Map<string, number>>(new Map());
   const pagesRef = useRef<Map<string, GroupPage>>(new Map());
 
   const onChange = useCallback((before: ImportPlanPage, after: ImportPlanPage, change: PlanChange) => {
@@ -33,10 +31,6 @@ export function useImportReview(run: ImportRun | null) {
       const touched = k && ('groupId' in target ? target.groupId === k.groupId : target.itemIds.includes(k.item.id));
       return k && touched ? { ...k, item: withEdit(k.item, edit) } : k;
     });
-    if (edit.selected && 'groupId' in target) {
-      const now = after.groups.find((g) => g.id === target.groupId);
-      if (now) setFullAt((m) => new Map(m).set(now.id, now.selectedCount));
-    }
   }, []);
 
   const plan = useImportPlan(runId, status, onChange);
@@ -46,7 +40,7 @@ export function useImportReview(run: ImportRun | null) {
   const { pages, goTo, retry } = useImportPages(runId, openIds, plan.version);
   pagesRef.current = pages;
 
-  useEffect(() => { setView(EMPTY_VIEW); setKept(null); setFullAt(new Map()); setKnownOpen(false); setCorrecting(false); setEdited(false); }, [runId]);
+  useEffect(() => { setView(EMPTY_VIEW); setKept(null); setKnownOpen(false); setCorrecting(false); setEdited(false); }, [runId]);
 
   /** Every row that can be selected, top to bottom. */
   const rows = useMemo<RowRef[]>(() => shownGroups.flatMap((g) => [
@@ -84,13 +78,10 @@ export function useImportReview(run: ImportRun | null) {
     const pending = plan.pendingTick({ groupId: g.id });
     if (pending !== null) return pending ? 'all' : 'none';
     if (g.selectedCount === 0) return 'none';
-    return g.selectedCount === g.count ? 'all' : 'some';
+    return g.selectedCount >= g.tickableCount ? 'all' : 'some';
   }, [plan.pendingTick]);
-  const tickGroup = useCallback((g: ImportGroup) => {
-    const tick = groupTick(g);
-    const full = tick === 'all' || (tick === 'some' && fullAt.get(g.id) === g.selectedCount);
-    return plan.edit([{ groupId: g.id }], { selected: !full });
-  }, [groupTick, fullAt, plan.edit]);
+  const tickGroup = useCallback((g: ImportGroup) =>
+    plan.edit([{ groupId: g.id }], { selected: groupTick(g) !== 'all' }), [groupTick, plan.edit]);
 
   const itemTick = useCallback((i: ImportItem, groupId: string): boolean =>
     plan.pendingTick({ itemId: i.id }) ?? plan.pendingTick({ groupId }) ?? i.selected, [plan.pendingTick]);

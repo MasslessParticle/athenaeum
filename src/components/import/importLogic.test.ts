@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { makeItem, makeRun } from '../../test/importBackend';
 import type { ImportGroup, ImportPlanPage } from '../../types/import';
-import { addSample, corrections, folderTree, localTime, reviewSentences, secondsLeft, type ByteSample } from './importFormat';
+import { addSample, corrections, folderTree, localTime, reviewSentences, secondsLeft, splitName, type ByteSample } from './importFormat';
 import { EMPTY_VIEW, followPlan, frameKey, groupKey, selectionTargets, selectRow, type RowRef } from './planView';
 import { landingRun, modeOf } from './runState';
 
 const group = (id: string, count: number, over: Partial<ImportGroup> = {}): ImportGroup => ({
-  id, section: 'new', night: 'n1', target: 'M 31', frameType: 'Light', filter: 'Ha', count, selectedCount: count, totalExposure: 0, totalBytes: 0, ...over,
+  id, section: 'new', night: 'n1', target: 'M 31', frameType: 'Light', filter: 'Ha', count, selectedCount: count, tickableCount: count, knownKinds: ['new'], totalExposure: 0, totalBytes: 0, ...over,
 });
 const plan = (...groups: ImportGroup[]) => ({ groups }) as ImportPlanPage;
 const rows: RowRef[] = [
   { key: 'g:a', groupId: 'a', itemId: null }, { key: 'f:1', groupId: 'a', itemId: 1 }, { key: 'f:2', groupId: 'a', itemId: 2 },
   { key: 'g:b', groupId: 'b', itemId: null },
 ];
+
+it('keeps the end of a long file name, where the frames differ', () => {
+  expect(splitName('light_0001.fit')).toEqual(['light_0001.fit', '']);
+  const [start, end] = splitName('Light_NGC2244_120.0s_Bin1_OIII_0024.fit');
+  expect(start + end).toBe('Light_NGC2244_120.0s_Bin1_OIII_0024.fit');
+  expect(end).toBe('III_0024.fit');
+});
 
 describe('selection', () => {
   it('covers whole closed groups and only the frames passed over in an open one', () => {

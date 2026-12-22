@@ -56,6 +56,8 @@ const isLight = (t: ImageType | null) => t === null || t === 'Light' || t === 'M
 
 /** What a group is called: a light by its target, everything else by its type. */
 export function groupTitle(g: ImportGroup): { title: string; type: string | null } {
+  // In review only a file that cannot be read cannot be ticked.
+  if (g.section === 'review' && g.tickableCount === 0) return { title: 'Cannot be read', type: null };
   if (g.frameType === null) return { title: g.target ?? 'No type', type: g.target ? 'No type' : null };
   if (isLight(g.frameType)) return { title: g.target ?? 'No target', type: typePlural(g.frameType) };
   return { title: typePlural(g.frameType), type: null };
@@ -78,6 +80,12 @@ export const KNOWN_HELP: Record<ImportKnown, string> = {
   duplicate_in_source: 'Another file in this folder is the same frame.',
   app_output: 'A calibrated or stacked file Athenaeum made. It cannot be imported.',
 };
+
+/** A file name in two parts: what differs between frames is at its end, so the end stays when the start is cut. */
+export function splitName(name: string): [string, string] {
+  const cut = name.length > 24 ? name.length - 12 : name.length;
+  return [name.slice(0, cut), name.slice(cut)];
+}
 
 export const canBeTicked = (i: ImportItem): boolean => i.known !== 'app_output' && !i.reviewReasons.includes('unreadable');
 

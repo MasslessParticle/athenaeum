@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { AlertTriangle, FolderOpen, RotateCw } from 'lucide-react';
-import type { ImportProgressEvent, ImportRun } from '../../types/import';
+import type { ImportProgressEvent, ImportRun, ImportScanStep } from '../../types/import';
 import { useFolderChoice } from '../../hooks/useFolderChoice';
 import { FolderBrowserModal } from '../FolderBrowserModal';
 import { Button, Card, ProgressBar, Select } from '../ui';
@@ -70,17 +70,22 @@ export function SourcePanel({ run, progress, cancelling, busy, timeZone, zoneErr
   );
 }
 
+const STEP: Record<ImportScanStep, string> = {
+  listing: 'Looking for frames…',
+  reading: 'Reading the headers…',
+  comparing: 'Comparing with your catalog…',
+};
+
 function Reading({ progress, cancelling, onCancel }: { progress: ImportProgressEvent | null; cancelling: boolean; onCancel: () => void }) {
   const known = progress !== null && progress.total > 0;
+  const step = progress?.step ?? null;
   return (
-    <div className="flex flex-col gap-1.5" aria-live="polite">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="font-semibold text-content">{cancelling ? 'Stopping…' : 'Reading the headers…'}</span>
-        {progress && (
-          <span className="tabular-nums">{known ? `${count(progress.current)} of ${count(progress.total)}` : plural(progress.current, 'file')}</span>
-        )}
-      </div>
+    <div className="flex flex-col gap-1.5">
+      <p aria-live="polite" className="font-semibold text-content">{cancelling ? 'Stopping…' : step ? STEP[step] : 'Reading the folder…'}</p>
       <ProgressBar percent={known ? (progress.current / progress.total) * 100 : 0} />
+      <p className="h-4 tabular-nums">
+        {progress && (known ? `${count(progress.current)} of ${count(progress.total)} files` : `${plural(progress.current, 'file')} so far`)}
+      </p>
       <p className="h-4 truncate font-mono text-[11px] text-content-faint" title={progress?.currentFile ?? undefined}>{progress?.currentFile ?? ''}</p>
       <p>Only the file headers are read. Nothing is copied yet.</p>
       <div><Button disabled={cancelling} onClick={onCancel}>Cancel</Button></div>
@@ -108,7 +113,7 @@ function Found({ run }: { run: ImportRun }) {
   const lines: [string, number, string][] = [
     ['New', found - known - needsReview, 'text-success'],
     ['Need review', needsReview, needsReview > 0 ? 'text-warning' : 'text-content-muted'],
-    ['Already imported', known, 'text-content-muted'],
+    ['Already have', known, 'text-content-muted'],
   ];
   return (
     <div>
