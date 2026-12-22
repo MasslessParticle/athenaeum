@@ -6,10 +6,12 @@ import { Button, KV } from '../ui';
 import { corrections, effectiveType, formatExposure, formatSize, localTime, typeName, type CorrectionField } from './importFormat';
 
 /** The frame under the cursor: its stretched preview beside the values the plan uses. */
-export function FrameDetails({ runId, item, zone, onEdit, onClose }: {
+export function FrameDetails({ runId, item, zone, small, onEdit, onClose }: {
   runId: number;
   item: ImportItem;
   zone: string | null;
+  /** The correction form is open above it: leave the list some rows. */
+  small: boolean;
   onEdit: (edit: ImportEdit) => void;
   onClose: () => void;
 }) {
@@ -44,7 +46,7 @@ export function FrameDetails({ runId, item, zone, onEdit, onClose }: {
     ['Goes to', item.destRel && <span className="break-all font-mono text-[11px]">{item.destRel}</span>],
   ];
   return (
-    <section aria-label={`Details of ${item.fileName}`} className="flex max-h-[42%] min-h-[180px] shrink-0 gap-3 border-t border-border bg-surface px-4 py-2.5 text-[12px]">
+    <section aria-label={`Details of ${item.fileName}`} className={`flex ${small ? 'h-[150px]' : 'max-h-[42%] min-h-[180px]'} shrink-0 gap-3 border-t border-border bg-surface px-4 py-2.5 text-[12px]`}>
       <div className="flex w-[38%] max-w-[300px] shrink-0 items-center justify-center overflow-hidden rounded border border-line bg-surface-elevated">
         {preview.url ? (
           <img src={preview.url} alt={`Preview of ${item.fileName}`} className="max-h-full max-w-full object-contain" />

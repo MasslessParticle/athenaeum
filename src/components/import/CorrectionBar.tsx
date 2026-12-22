@@ -29,6 +29,8 @@ function CorrectionForm({ review }: { review: ImportReviewApi }) {
   const [saving, setSaving] = useState(false);
   const id = useId();
   const { selection, groups } = review;
+  // "Set the target" opens the form on the target, everything else on its first field.
+  const forTarget = review.detail?.reviewReasons.includes('no_target') ?? false;
   const names = (of: (string | null)[]) => [...new Set(of.filter((v): v is string => !!v))].sort((a, b) => a.localeCompare(b));
   const cameras = names([...review.pages.values()].flatMap((p) => p.items.map((i) => i.editInstrume ?? i.instrume)));
 
@@ -51,6 +53,7 @@ function CorrectionForm({ review }: { review: ImportReviewApi }) {
     <label className="flex min-w-0 flex-col gap-0.5">
       <span className="text-content-faint">{label}</span>
       <TextInput
+        autoFocus={key === 'target' && forTarget}
         className="w-full"
         placeholder="No change"
         list={`${id}-${key}`}
@@ -70,7 +73,7 @@ function CorrectionForm({ review }: { review: ImportReviewApi }) {
       <div className="grid grid-cols-2 gap-x-3 gap-y-2">
         <label className="flex min-w-0 flex-col gap-0.5">
           <span className="text-content-faint">Type</span>
-          <Select autoFocus className="w-full" value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value })}>
+          <Select autoFocus={!forTarget} className="w-full" value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value })}>
             <option value="">No change</option>
             {TYPES.map((t) => <option key={t} value={t}>{typeName(t)}</option>)}
           </Select>

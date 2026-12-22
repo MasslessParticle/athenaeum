@@ -10,7 +10,7 @@ import { CorrectionBar } from './CorrectionBar';
 import { FrameDetails } from './FrameDetails';
 import {
   canBeTicked, corrections, count, effectiveType, formatExposure, formatTotalExposure, groupTitle, KNOWN_HELP, KNOWN_LABEL,
-  localTime, plural, reviewSentences, typeName, typePlural, TYPES, typeWithArticle,
+  localTime, plural, reviewSentences, splitName, typeName, typePlural, TYPES, typeWithArticle,
 } from './importFormat';
 import { frameKey, groupKey } from './planView';
 
@@ -83,7 +83,7 @@ export function FramesPanel({ review, zone, runId, className = '' }: {
       case ' ': {
         if (inControl || !group) return;
         const item = row.itemId === null ? null : review.pages.get(group.id)?.items.find((i) => i.id === row.itemId);
-        if (row.itemId === null) void review.tickGroup(group);
+        if (row.itemId === null) { if (group.tickableCount > 0) void review.tickGroup(group); }
         else if (item && canBeTicked(item)) void review.tickItem(item, group.id);
         break;
       }
@@ -101,10 +101,10 @@ export function FramesPanel({ review, zone, runId, className = '' }: {
     e.preventDefault();
   };
 
-  /** Answer for one frame, then go on to the next one that waits. */
+  /** Answer for one frame, then go on to the next one that waits for an answer; a file that cannot be read has none. */
   const answer = (item: ImportItem, edit: ImportEdit) => {
     const n = rows.findIndex((r) => r.key === frameKey(item.id));
-    const waiting = new Set(inReview.map((g) => g.id));
+    const waiting = new Set(inReview.filter((g) => g.tickableCount > 0).map((g) => g.id));
     const next = [...rows.slice(n + 1), ...rows.slice(0, Math.max(0, n))].find((r) => r.itemId !== null && waiting.has(r.groupId));
     void review.editItems([item.id], edit).then((ok) => {
       if (!ok || !next) return;
@@ -139,28 +139,33 @@ export function FramesPanel({ review, zone, runId, className = '' }: {
           onKeyDown={onKeyDown}
           className="min-h-0 flex-1 overflow-auto border-t border-line text-[12px] text-content-muted"
         >
+          {/* One box per section: its sticky head leaves with it, instead of lying under the next one's. */}
           {inReview.length > 0 && (
-            <SectionHead tone="warning" title="Needs review" count={total(inReview)}>
-              These are left out until you answer or tick them.
-            </SectionHead>
+            <div role="rowgroup">
+              <SectionHead tone="warning" title="Needs review" count={total(inReview)}>
+                These are left out until you answer or tick them.
+              </SectionHead>
+              {groupRows(inReview)}
+            </div>
           )}
-          {groupRows(inReview)}
           {[...new Set(fresh.map((g) => g.night))].map((night) => {
             const ofNight = fresh.filter((g) => g.night === night);
             return (
-              <div key={night ?? 'undated'} className="contents">
+              <div key={night ?? 'undated'} role="rowgroup">
                 <SectionHead title={night ? `Night ${night}` : 'Night unknown'} count={total(ofNight)} />
                 {groupRows(ofNight)}
               </div>
             );
           })}
-          {fresh.length === 0 && inReview.length === 0 && <p className="px-4 py-3">Nothing new here: every frame is already known.</p>}
+          {fresh.length === 0 && inReview.length === 0 && <p className="px-4 py-3">Nothing new here.</p>}
           {known.length > 0 && (
-            <SectionHead title="Already imported" count={total(known)} open={review.knownOpen} onToggle={() => review.setKnownOpen(!review.knownOpen)}>
-              Not copied again unless you tick them. Open a group to see why.
-            </SectionHead>
+            <div role="rowgroup">
+              <SectionHead title="You already have these" count={total(known)} open={review.knownOpen} onToggle={() => review.setKnownOpen(!review.knownOpen)}>
+                Not copied again unless you tick them.
+              </SectionHead>
+              {review.knownOpen && groupRows(known)}
+            </div>
           )}
-          {review.knownOpen && groupRows(known)}
         </div>
       )}
       {plan.editError && (
@@ -171,7 +176,7 @@ export function FramesPanel({ review, zone, runId, className = '' }: {
       )}
       {review.selection.count > 0 && <CorrectionBar review={review} />}
       {review.detail && withDetails && (
-        <FrameDetails runId={runId} item={review.detail} zone={zone} onEdit={(edit) => void review.editItems([review.detail!.id], edit)} onClose={review.clear} />
+        <FrameDetails runId={runId} item={review.detail} zone={zone} small={review.correcting} onEdit={(edit) => void review.editItems([review.detail!.id], edit)} onClose={review.clear} />
       )}
     </Card>
   );
@@ -248,7 +253,7 @@ function GroupRows({ group, review, zone, first, onAnswer }: {
         className={`${ROW} min-h-[30px] items-center py-1 cursor-default select-none ${rowTone(selected)}`}
       >
         <span role="gridcell" className="shrink-0" {...own} onDoubleClick={(e) => e.stopPropagation()}>
-          <Checkbox size="sm" tabIndex={-1} ariaLabel={`Import ${name}`} checked={tick === 'all'} indeterminate={tick === 'some'} onChange={() => void review.tickGroup(group)} />
+          <Checkbox size="sm" tabIndex={-1} ariaLabel={`Import ${name}`} disabled={group.tickableCount === 0} checked={tick === 'all'} indeterminate={tick === 'some'} onChange={() => void review.tickGroup(group)} />
         </span>
         <span role="gridcell" className="shrink-0" {...own} onDoubleClick={(e) => e.stopPropagation()}>
           <button type="button" tabIndex={-1} aria-label={`${open ? 'Close' : 'Open'} ${name}`} onClick={() => review.setOpen(group, !open)} className="flex h-5 w-5 items-center justify-center rounded text-content-faint hover:bg-surface-hover hover:text-content">
@@ -260,14 +265,19 @@ function GroupRows({ group, review, zone, first, onAnswer }: {
           <span className={`max-w-full truncate ${quiet ? 'text-content-muted' : 'font-semibold text-content'}`}>{title}</span>
           {type && <span className="text-content-faint">{type}</span>}
           {quiet && group.night && <span className="text-content-faint">{group.night}</span>}
+          {quiet && (
+            <span className="text-content-faint" title={group.knownKinds.map((k) => KNOWN_HELP[k]).join('\n')}>
+              {group.knownKinds.map((k) => KNOWN_LABEL[k]).join(', ')}
+            </span>
+          )}
         </span>
-        <span role="gridcell" className="w-[72px] shrink-0 truncate">
+        <span role="gridcell" className="w-[56px] shrink-0 truncate" title={group.filter ?? undefined}>
           {group.filter && <><FilterDot filter={group.filter} />{group.filter}</>}
         </span>
-        <span role="gridcell" className="w-[66px] shrink-0 text-right tabular-nums">
+        <span role="gridcell" className="w-[58px] shrink-0 text-right tabular-nums">
           {tick === 'some' && <span className="text-content">{count(group.selectedCount)} of </span>}{count(group.count)}
         </span>
-        <span role="gridcell" className="w-[78px] shrink-0 text-right tabular-nums text-content-faint">{exposure}</span>
+        <span role="gridcell" className="w-[66px] shrink-0 text-right tabular-nums text-content-faint">{exposure}</span>
       </div>
       {open && !page && <p className="border-b border-line-soft py-1.5 pl-[68px] text-content-faint">Loading…</p>}
       {open && page?.error && (
@@ -329,6 +339,7 @@ function FrameRow({ item, group, review, zone, quiet, onAnswer }: {
   const tickable = canBeTicked(item);
   const changed = corrections(item).filter((c) => !c.confirmed);
   const waits = group.section === 'review';
+  const [start, end] = splitName(item.fileName);
   const folder = item.relPath.slice(0, Math.max(0, item.relPath.length - item.fileName.length - 1));
   const select = (e: MouseEvent) => review.select(key, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'only');
   return (
@@ -340,28 +351,29 @@ function FrameRow({ item, group, review, zone, quiet, onAnswer }: {
       data-row={key}
       tabIndex={review.view.cursor === key ? 0 : -1}
       onClick={select}
-      className={`${ROW} cursor-default select-none ${waits ? 'items-start py-1.5' : 'h-[26px] items-center'} ${rowTone(selected)} ${item.known === 'new' ? '' : 'text-content-faint'}`}
+      className={`${ROW} cursor-default select-none ${waits ? 'flex-wrap items-baseline gap-y-0 py-1.5' : 'h-[26px] items-center'} ${rowTone(selected)} ${item.known === 'new' ? '' : 'text-content-faint'}`}
     >
       <span role="gridcell" className="ml-[28px] shrink-0" {...own}>
         <Checkbox size="sm" tabIndex={-1} ariaLabel={`Import ${item.fileName}`} disabled={!tickable} checked={tickable && review.itemTick(item, group.id)} onChange={() => void review.tickItem(item, group.id)} />
       </span>
       <span role="gridcell" className="min-w-0 flex-1">
-        <span className="flex min-w-0 items-baseline gap-2">
-          <span className="min-w-0 truncate font-mono text-[11.5px]" title={item.relPath}>{item.fileName}</span>
-          {waits && folder && <span className="min-w-0 shrink-[999] truncate text-[11px] text-content-faint" title={folder}>in {folder}</span>}
+        {/* Without room for some of the folder it wraps out of sight. */}
+        <span className="flex h-[18px] min-w-0 flex-wrap items-baseline gap-x-2 overflow-hidden">
+          <span className="flex min-w-0 max-w-full font-mono text-[11.5px]" title={item.relPath}><span className="truncate">{start}</span><span className="shrink-0">{end}</span></span>
+          {waits && folder && <span className="min-w-0 flex-1 basis-[72px] truncate text-[11px] text-content-faint" title={folder}>in {folder}</span>}
         </span>
-        {waits && <Questions item={item} quiet={quiet} onAnswer={onAnswer} onCorrect={() => review.correct(key)} />}
       </span>
       {changed.length > 0 && (
         <span role="gridcell" className="shrink-0">
           <Chip tone="info" title={changed.map((c) => `${c.label}: ${c.now} (was ${c.was})`).join('\n')}>Corrected</Chip>
         </span>
       )}
-      {item.known !== 'new' && (
+      {group.knownKinds.length > 1 && (
         <span role="gridcell" className="shrink-0"><Chip tone="mute" title={KNOWN_HELP[item.known]}>{KNOWN_LABEL[item.known]}</Chip></span>
       )}
       <span role="gridcell" className="w-[58px] shrink-0 text-right text-[11.5px] tabular-nums text-content-faint">{localTime(item, zone)?.slice(11) ?? ''}</span>
       <span role="gridcell" className="w-[56px] shrink-0 text-right text-[11.5px] tabular-nums text-content-faint">{formatExposure(item.exptime)}</span>
+      {waits && <Questions item={item} quiet={quiet} onAnswer={onAnswer} onCorrect={() => review.correct(key)} />}
     </div>
   );
 }
@@ -372,7 +384,7 @@ function Questions({ item, quiet, onAnswer, onCorrect }: { item: ImportItem; qui
   const type = effectiveType(item);
   const asksType = has('type_conflict') || has('no_type');
   return (
-    <span className="mt-0.5 block">
+    <span role="gridcell" className="mt-0.5 block basis-full pl-[50px]">
       {reviewSentences(item).map((s) => <span key={s} className="block text-content-secondary">{s}</span>)}
       {!has('unreadable') && (
         <span className="mt-1 flex w-fit flex-wrap items-center gap-1.5" {...own}>

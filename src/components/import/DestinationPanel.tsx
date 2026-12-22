@@ -67,7 +67,7 @@ function Space({ overview }: { overview: ImportPlanPage }) {
   return (
     <section aria-label="Space" className="flex flex-col gap-1">
       <p className="flex justify-between gap-2 tabular-nums">
-        <span>Needs <span className={`font-semibold ${ok ? 'text-content' : 'text-error'}`}>{formatSize(requiredBytes)}</span></span>
+        {requiredBytes > 0 ? <span>Needs <span className={`font-semibold ${ok ? 'text-content' : 'text-error'}`}>{formatSize(requiredBytes)}</span> with spare</span> : <span>Needs no space</span>}
         <span>{freeBytes === null ? 'Free space unknown' : `${formatSize(freeBytes)} free`}</span>
       </p>
       {freeBytes !== null && (
@@ -84,7 +84,7 @@ function Folders({ overview }: { overview: ImportPlanPage }) {
     <section aria-label="Folders" className="flex min-w-0 flex-col gap-1">
       <h3 className="flex items-baseline gap-2 font-semibold text-content">
         Folders
-        {overview.folders.length > 0 && <span className="font-normal text-content-faint">{count(fresh)} new, {count(overview.folders.length - fresh)} there already</span>}
+        {overview.folders.length > 0 && <span className="font-normal text-content-faint">{[fresh > 0 && `${count(fresh)} new`, fresh < overview.folders.length && `${count(overview.folders.length - fresh)} there already`].filter(Boolean).join(', ')}</span>}
       </h3>
       {tree.length === 0
         ? <p className="text-content-faint">Tick some frames to see where they go.</p>
@@ -179,7 +179,7 @@ function TemplateField({ field, label, saved, onSave }: { field: keyof ImportTem
         }}
       />
       {error
-        ? <p id={`template-${field}-note`} role="alert" className="text-error">{error}</p>
+        ? <p id={`template-${field}-note`} role="alert" className="break-words text-error">{error}. Still in use: <span className="font-mono text-[11px]">{saved}</span></p>
         : <p id={`template-${field}-note`} className="break-words text-[11px] text-content-faint">{templateExample(field, text)}</p>}
     </div>
   );
