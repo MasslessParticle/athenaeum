@@ -61,7 +61,8 @@ The contract's section "The second copy" has the rules. What to know when workin
 - **Reads that show a run's state go through `steady`.** The row and the set of running imports are two reads; a worker
   that ends between them would make its run look interrupted.
 - **Paths are checked with their links resolved** (`check_path`), a missing one by its nearest existing folder, and `..`
-  below that is refused. A stored run is checked again on edit, options, start, resume, giving up and preview, because
+  below that is refused. A path on a drive letter without a drive is judged as it is written, or a run whose card is
+  away could not be resumed. A stored run is checked again on edit, options, start, resume, giving up and preview, because
   the allowed roots may have changed. `list_imports` and `get_import_plan` still show such a run.
 - **`cancel_import` answers `null` on the web**, not an empty body: `httpApi.invoke` reads every answer as JSON.
 - **The preview** takes a run and an item, never a path. It goes through the blink viewer's renderer and memory cache and
@@ -83,6 +84,10 @@ import goes on in that time and may finish.
 
 ## Not proven
 
+- A second drive that is really pulled out. Tried with a `subst` letter unmapped at the tenth of 48 second copies, with
+  the card gone at the resume: all three trees had the same hashes and the catalog was written once. The app stores a
+  `subst` path as the folder behind it, so the letter was put into the run's row by hand. A drive that hangs instead of
+  failing was not tried.
 - Quitting the desktop app in the middle of an import: read, not tried. Its exit path does not know the worker, and the
   process ends when it is through.
 - A preview from a slow card while the same card is copied: the two compete for it.
