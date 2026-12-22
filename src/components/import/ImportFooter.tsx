@@ -4,7 +4,7 @@ import { Button } from '../ui';
 import { formatSize, plural } from './importFormat';
 
 /** The one primary action of the plan, with what stands in its way beside it. */
-export function ImportFooter({ run, overview, updating, busy, starting, error, onImport }: {
+export function ImportFooter({ run, overview, updating, busy, starting, error, onImport, onWithoutSecond }: {
   run: ImportRun | null;
   overview: ImportPlanPage | null;
   /** Edits are still on their way, so the numbers are about to change. */
@@ -14,6 +14,8 @@ export function ImportFooter({ run, overview, updating, busy, starting, error, o
   starting: boolean;
   error: string | null;
   onImport: () => void;
+  /** Leave the second copy out: the one click past a second drive that is not connected. */
+  onWithoutSecond: () => void;
 }) {
   const plan = run?.status === 'ready' ? overview : null;
   const selected = plan?.run.counts.selected ?? 0;
@@ -41,11 +43,15 @@ export function ImportFooter({ run, overview, updating, busy, starting, error, o
         {nothingNew && !error && <p className="text-content-muted">Nothing to import: you already have every frame of this folder.</p>}
         {ready && !error && (
           <p className="text-content-muted">
-            {review > 0 ? `${plural(review, 'frame')} in review will be left out. ` : ''}The originals stay where they are and are never changed.
+            {review > 0 ? `${plural(review, 'frame')} in review will be left out. ` : ''}
+            {plan.run.options.secondCopyPath ? 'Every file goes to the library first, then to the second folder. ' : ''}The originals stay where they are and are never changed.
           </p>
         )}
         {waiting && !error && <p className="text-content-faint">{waiting}</p>}
       </div>
+      {blockers.length > 0 && plan !== null && plan.secondBlockers.length > 0 && (
+        <Button className="!px-3 !py-1.5 !text-[13px]" disabled={updating || busy || starting} onClick={onWithoutSecond}>Go on without a second copy</Button>
+      )}
       <Button variant="primary" className="!px-5 !py-2 !text-[14px]" disabled={!ready || updating || busy || starting} onClick={onImport}>
         {starting ? 'Starting…' : selected > 0 ? `Import ${plural(selected, 'frame')}, ${formatSize(bytes)}` : 'Import'}
       </Button>

@@ -46,4 +46,6 @@ The `import` scenario (`HARNESS_SCENARIO=import npm run ui:harness`, then http:/
 three nights: two targets, four filters, flats, a dark and a bias set, 6 frames in review and 40 known ones. It keeps state and sends
 events: ticks, corrections, options and templates change the plan, and an import runs to its summary. Put it in another state and
 reload the page: `curl -X POST -d '{"state":"running"}' http://127.0.0.1:8790/api/harness_import`, with one of `empty`, `reading`,
-`ready`, `blocked`, `running`, `done`, `failures`, `cancelled`, `interrupted`, `zero`, `big` (7 576 frames). Fixtures: `import.mjs`.
+`ready`, `blocked`, `running`, `done`, `failures`, `cancelled`, `interrupted`, `zero`, `big` (7 576 frames), and
+with a second folder `second`, `second_missing`, `second_running`, `second_interrupted`, `second_failures`, `second_done`. All but
+`empty` have 24 older imports behind "Past imports". Fixtures: `import.mjs`.

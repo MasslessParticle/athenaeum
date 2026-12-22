@@ -3,7 +3,7 @@ import { api } from '../api';
 import { canBeTicked } from '../components/import/importFormat';
 import { DEFAULT_IMPORT_TEMPLATES } from '../types/import';
 import type {
-  ImportKnown,
+  ImportCounts, ImportKnown,
   ImportEdit, ImportGroup, ImportItem, ImportOptions, ImportPlanPage, ImportRun, ImportRunStatus, ImportSection,
 } from '../types/import';
 import { routeInvoke } from './apiMock';
@@ -32,7 +32,16 @@ export function makeRun(id: number, status: ImportRunStatus, over: Partial<Impor
     id, sourcePath: 'E:\\Night', libraryPath: 'D:\\Library', secondCopyPath: null, options: makeOptions(), status,
     error: null, summary: null, otherFiles: {}, sourceErrors: [], createdAt: '2026-11-15T08:00:00Z',
     startedAt: status === 'scanning' || status === 'ready' ? null : '2026-11-15T08:05:00Z', finishedAt: null,
-    computerTimeZone: 'UTC', counts: { found: 0, selected: 0, known: 0, needsReview: 0, copied: 0, failed: 0 }, ...over,
+    computerTimeZone: 'UTC', counts: makeCounts(), ...over,
+  };
+}
+
+/** Counts that add up: what is ticked and neither copied nor failed is still to be copied, unless a test says otherwise. */
+export function makeCounts(over: Partial<ImportCounts> = {}): ImportCounts {
+  const { selected = 0, copied = 0, failed = 0 } = over;
+  return {
+    found: selected, selected, known: 0, needsReview: 0, copied, failed, toCopy: Math.max(0, selected - copied - failed),
+    secondCopied: 0, secondFailed: 0, secondToCopy: 0, toCatalog: 0, ...over,
   };
 }
 
@@ -45,6 +54,8 @@ export class ImportBackend {
   items: ImportItem[] = [];
   options = makeOptions();
   blockers: string[] = [];
+  /** Of the second folder, once one is chosen; told among the blockers too, as the real one does. */
+  secondBlockers: string[] = [];
   /** Commands answered another way in one test. */
   routes: Record<string, (args: any) => unknown> = {};
   private listeners = new Map<string, Set<(p: unknown) => void>>();
@@ -58,7 +69,7 @@ export class ImportBackend {
       set_import_options: (a) => {
         this.options = a.options;
         if (a.runId === null) return null;
-        this.run(a.runId).options = a.options;
+        Object.assign(this.run(a.runId), { options: a.options, libraryPath: a.options.libraryPath, secondCopyPath: a.options.secondCopyPath });
         return this.plan(a.runId);
       },
       get_import_preview: () => new Uint8Array([1, 2, 3]),
@@ -124,14 +135,17 @@ export class ImportBackend {
       ...run.counts, found: this.items.length, selected: ticked.length, known: this.items.filter((i) => i.known !== 'new').length,
       needsReview: this.items.filter((i) => sectionOf(i) === 'review').length,
     };
+    const second = run.options.secondCopyPath !== null;
+    const secondBlockers = second ? this.secondBlockers : [];
     const wanted = this.items.filter((i) => (groupId === null || this.groupId(i) === groupId)
       && (!failedOnly || i.copyStatus === 'failed' || i.secondStatus === 'failed'));
     return structuredClone({
       run,
       groups: [...groups.values()].sort((a, b) => ORDER.indexOf(a.section) - ORDER.indexOf(b.section)),
       folders: ticked.length ? [{ path: 'Lights/M 31/2026-11-13/Ha', count: ticked.length, bytes, exists: false }] : [],
-      space: { requiredBytes: bytes, freeBytes: 1e12, secondRequiredBytes: null, secondFreeBytes: null, ok: true },
-      blockers: this.blockers,
+      space: { requiredBytes: bytes, freeBytes: 1e12, secondRequiredBytes: second ? bytes : null, secondFreeBytes: second ? 1e12 : null, ok: true },
+      blockers: [...this.blockers, ...secondBlockers],
+      secondBlockers,
       items: wanted.slice(offset, offset + limit),
       itemsTotal: wanted.length,
     });

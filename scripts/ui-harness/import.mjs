@@ -3,7 +3,9 @@
 // groups, a template changes the folders, an import runs and reports by events.
 //   HARNESS_SCENARIO=import npm run ui:harness, then http://localhost:1430/import
 // `POST http://127.0.0.1:8790/api/harness_import {"state": …}` puts it into a state (then reload the page): empty, reading,
-// ready, blocked, running, done, failures, cancelled, interrupted, zero, big (7 576 frames).
+// ready, blocked, running, done, failures, cancelled, interrupted, zero, big (7 576 frames); with a second folder: second,
+// second_missing (its drive is not connected), second_running, second_interrupted, second_failures, second_done. Every
+// state but `empty` has older imports behind "Past imports".
 // Shapes: `src/types/import.ts`. The rules here are a sketch of `import::plan`; the page is what is looked at.
 import zlib from 'node:zlib';
 
@@ -11,6 +13,7 @@ const MB = 1024 ** 2;
 const GB = 1024 ** 3;
 const SOURCE = 'E:\\ASIAIR\\Autorun';
 const LIBRARY = 'D:\\Astro\\Library';
+const SECOND = 'F:\\Astro copies';
 const CAMERA = 'ZWO ASI2600MM Pro';
 const TEMPLATES = {
   light: 'Lights/{target}/{night}/{filter}', flat: 'Flats/{camera}/{night}/{filter}', darkFlat: 'Dark flats/{camera}/{night}',
@@ -136,16 +139,45 @@ export function importHandlers(emit) {
   let timer = null;
 
   const run = (id) => { const r = runs.find((x) => x.id === id); if (!r) throw new Error(`Import ${id} no longer exists`); return r; };
+  const copiedItem = (i) => i.copyStatus === 'cataloged';
   const counts = () => ({
+    toCopy: items.filter((i) => i.selected && i.copyStatus === 'pending').length, toCatalog: 0,
+    secondCopied: items.filter((i) => i.secondStatus === 'placed').length, secondFailed: items.filter((i) => i.secondStatus === 'failed').length,
+    secondToCopy: items.filter((i) => copiedItem(i) && i.secondStatus === 'pending').length,
     found: items.length, selected: items.filter((i) => i.selected).length, known: items.filter((i) => i.known !== 'new').length,
     needsReview: items.filter((i) => section(i) === 'review').length, copied: items.filter((i) => i.copyStatus === 'cataloged').length, failed: items.filter((i) => i.copyStatus === 'failed').length,
   });
-  const view = (r) => ({ ...r, libraryPath: r.options.libraryPath, counts: r.status === 'scanning' ? { found: 0, selected: 0, known: 0, needsReview: 0, copied: 0, failed: 0 } : counts() });
+  const NONE = { found: 0, selected: 0, known: 0, needsReview: 0, copied: 0, failed: 0, toCopy: 0, secondCopied: 0, secondFailed: 0, secondToCopy: 0, toCatalog: 0 };
+  /** A past import has counts of its own; the frames are the shown one's. */
+  const view = (r) => ({ ...r, libraryPath: r.options.libraryPath, secondCopyPath: r.options.secondCopyPath, counts: r.counts ?? (r.status === 'scanning' ? NONE : counts()) });
   const newRun = (status, over = {}) => ({
     id: (runs[0]?.id ?? 0) + 1, sourcePath: SOURCE, libraryPath: options.libraryPath, secondCopyPath: null, options, status, error: null, summary: null,
     otherFiles: { txt: 4, jpg: 12 }, sourceErrors: [{ path: `${SOURCE}\\.athenaeum`, error: 'a working folder of Athenaeum; it was not opened' }],
     createdAt: new Date().toISOString(), startedAt: null, finishedAt: null, computerTimeZone: 'America/Denver', ...over,
   });
+
+  /** Older imports, for the list. */
+  function history(n) {
+    return Array.from({ length: n }, (_, k) => {
+      const files = 60 + ((k * 37) % 180);
+      const at = new Date(Date.parse('2026-11-12T08:10:00Z') - k * 3.3 * 86400000).toISOString();
+      const second = k % 3 === 0 ? SECOND : null;
+      const lacks = k === 3 ? 12 : 0;
+      const failed = k === 1 ? 2 : 0;
+      const left = k === 2 ? 40 : 0;
+      const status = k === 2 || k === 3 ? 'cancelled' : 'done';
+      const copied = files - failed - left;
+      return {
+        ...newRun(status, { createdAt: at, startedAt: at, finishedAt: at, sourcePath: k % 4 === 1 ? 'G:\\N.I.N.A\\2026-11 Backyard with a long folder name\\Lights and everything else' : SOURCE }),
+        id: n - k, options: { ...defaults(), secondCopyPath: second },
+        counts: { ...NONE, found: files, selected: files, copied, failed, secondCopied: second ? copied - lacks : 0, secondToCopy: lacks },
+        summary: {
+          copied, adopted: 0, skippedKnown: 0, skippedUnticked: 0, skippedReview: 0, failed, bytes: copied * 50.1 * MB, secondCopied: second ? copied - lacks : 0, secondFailed: 0,
+          allVerified: status === 'done' && failed === 0, lightsWithoutCalibration: [], followUpErrors: [],
+        },
+      };
+    });
+  }
 
   function page(r, groupId = null, offset = 0, limit = 0, failedOnly = false) {
     const groups = new Map();
@@ -166,16 +198,19 @@ export function importHandlers(emit) {
     const sections = ['review', 'new', 'known'];
     const sorted = [...groups.values()].sort((a, b) => sections.indexOf(a.section) - sections.indexOf(b.section) || last(a.night, b.night)
       || last(a.target, b.target) || ORDER.indexOf(a.frameType) - ORDER.indexOf(b.frameType) || String(a.filter).localeCompare(String(b.filter)));
-    const of = items.filter((i) => (groupId === null || keyOf(i) === groupId) && (!failedOnly || i.copyStatus === 'failed'));
+    const of = items.filter((i) => (groupId === null || keyOf(i) === groupId) && (!failedOnly || i.copyStatus === 'failed' || i.secondStatus === 'failed'));
     const required = items.filter((i) => i.selected).reduce((n, i) => n + i.size, 0) * 1.01;
     const free = r.blocked ? 6.2 * GB : 1430 * GB;
+    const second = r.options.secondCopyPath;
+    const secondBlockers = r.status === 'ready' && second && r.secondMissing ? [`The folder for the second copy, ${second}, is not there.`] : [];
     const blockers = r.status !== 'ready' ? [] : [
+      ...secondBlockers,
       !items.some((i) => i.selected) && 'No frames are ticked.', !r.options.libraryPath && 'Choose a library folder.',
       required > free && `There is not enough free space for the ticked frames: the library needs ${(required / GB).toFixed(1)} GB and has 6.2 GB.`,
     ].filter(Boolean);
     return {
       run: view(r), groups: sorted, folders: [...folders.values()].sort((a, b) => a.path.localeCompare(b.path)),
-      space: { requiredBytes: required, freeBytes: free, secondRequiredBytes: null, secondFreeBytes: null, ok: required <= free }, blockers,
+      space: { requiredBytes: required, freeBytes: free, secondRequiredBytes: second ? required : null, secondFreeBytes: second && !r.secondMissing ? 812 * GB : null, ok: required <= free }, blockers, secondBlockers,
       items: of.slice(offset, offset + limit), itemsTotal: of.length,
     };
   }
@@ -187,7 +222,7 @@ export function importHandlers(emit) {
     r.summary = {
       copied: c.copied, adopted: 0, skippedKnown: items.filter((i) => i.known !== 'new' && !i.selected).length, skippedUnticked: items.filter((i) => section(i) === 'new' && !i.selected).length,
       skippedReview: items.filter((i) => section(i) === 'review' && !i.selected).length, failed: c.failed, bytes: items.filter((i) => i.copyStatus === 'cataloged').reduce((n, i) => n + i.size, 0),
-      secondCopied: 0, secondFailed: 0, allVerified: status === 'done' && c.copied === c.selected,
+      secondCopied: c.secondCopied, secondFailed: c.secondFailed, allVerified: status === 'done' && c.copied === c.selected && (!r.options.secondCopyPath || c.secondCopied === c.selected),
       lightsWithoutCalibration: [{ frameSetId: 41, name: 'NGC 1499', filter: 'SII', lights: 41, missing: ['dark'] }, { frameSetId: 40, name: 'M 31', filter: 'Ha', lights: 36, missing: ['flat', 'dark'] }],
       followUpErrors: [],
     };
@@ -196,14 +231,24 @@ export function importHandlers(emit) {
   function copyRun(r, stopAt = Infinity) {
     clearInterval(timer);
     const chosen = items.filter((i) => i.selected);
-    const bytesTotal = chosen.reduce((n, i) => n + i.size, 0);
+    const second = r.options.secondCopyPath !== null;
+    const one = chosen.reduce((n, i) => n + i.size, 0);
+    const bytesTotal = one * (second ? 2 : 1);
     let follow = 0;
     timer = setInterval(() => {
-      const done = chosen.filter((i) => i.copyStatus === 'cataloged').length;
-      const tell = (over) => emit('import-progress', { runId: r.id, phase: r.status, current: done, total: chosen.length, bytesDone: chosen.slice(0, done).reduce((n, i) => n + i.size, 0), bytesTotal, currentFile: chosen[done]?.relPath ?? null, ...over });
+      const done = chosen.filter(copiedItem).length;
+      const tried = chosen.filter((i) => i.copyStatus !== 'pending').length;
+      const waits = chosen.filter((i) => copiedItem(i) && i.secondStatus === 'pending');
+      if (r.status === 'copying' && second && tried >= chosen.length && waits.length) {
+        waits[0].secondStatus = 'placed';
+        const made = done - waits.length + 1;
+        emit('import-progress', { runId: r.id, phase: 'copying', place: 'second', current: made, total: done, bytesDone: one + (one * made) / done, bytesTotal, currentFile: waits[0].destRel ?? waits[0].relPath });
+        return;
+      }
+      const tell = (over) => emit('import-progress', { runId: r.id, phase: r.status, place: r.status === 'copying' ? 'library' : null, current: done, total: chosen.length, bytesDone: chosen.slice(0, done).reduce((n, i) => n + i.size, 0), bytesTotal, currentFile: chosen[done]?.relPath ?? null, ...over });
       if (r.status === 'copying') {
         if (done >= Math.min(chosen.length, stopAt)) { if (done >= chosen.length) r.status = 'cataloging'; tell(); return; }
-        chosen[done].copyStatus = 'cataloged';
+        Object.assign(chosen[done], { copyStatus: 'cataloged', secondStatus: second ? 'pending' : null });
         tell();
       } else {
         follow += 5;
@@ -225,6 +270,8 @@ export function importHandlers(emit) {
     const started = { startedAt: new Date(Date.now() - 90000).toISOString() };
     const chosen = items.filter((i) => i.selected);
     const copied = (n) => chosen.slice(0, n).forEach((i) => { i.copyStatus = 'cataloged'; });
+    const seconds = (n) => { copied(chosen.length); chosen.forEach((i, k) => { i.secondStatus = k < n ? 'placed' : 'pending'; }); };
+    if (state.startsWith('second')) options.secondCopyPath = SECOND;
     switch (state) {
       case 'empty': runs = []; options.libraryPath = null; break;
       case 'reading': {
@@ -246,7 +293,22 @@ export function importHandlers(emit) {
         break;
       case 'cancelled': runs = [newRun('cancelled', started)]; copied(80); summarize(runs[0], 'cancelled'); break;
       case 'interrupted': runs = [newRun('interrupted', { ...started, error: `The source folder ${SOURCE} is not available (The system cannot find the path specified). Connect it again and resume; what was copied stays.` })]; copied(80); break;
+      case 'second': runs = [newRun('ready')]; break;
+      case 'second_missing': runs = [newRun('ready', { secondMissing: true })]; break;
+      case 'second_running': runs = [newRun('copying', started)]; seconds(60); copyRun(runs[0]); break;
+      case 'second_interrupted': runs = [newRun('interrupted', { ...started, error: `The library is complete; second copies are missing. The folder for the second copies ${SECOND} is not available (The system cannot find the path specified). Connect it again and resume; what was copied stays.` })]; seconds(60); break;
+      case 'second_failures':
+        runs = [newRun('done', started)]; seconds(chosen.length);
+        [12, 61].forEach((n) => Object.assign(chosen[n], { secondStatus: 'failed', secondError: 'The copy differed from the original twice. The second copy’s drive may be failing.' }));
+        summarize(runs[0], 'done');
+        break;
+      case 'second_done': runs = [newRun('done', started)]; seconds(chosen.length); summarize(runs[0], 'done'); break;
       default: throw new Error(`no such state: ${state}`);
+    }
+    if (state !== 'empty') {
+      const past = history(24);
+      runs.forEach((r) => { r.id += past.length; });
+      runs = [...runs, ...past];
     }
     return state;
   }
@@ -261,7 +323,7 @@ export function importHandlers(emit) {
       checkTemplates(next.templates);
       options = next;
       if (runId === null || runId === undefined) return null;
-      run(runId).options = next;
+      Object.assign(run(runId), { options: next, secondMissing: false });
       return page(run(runId));
     },
     edit_import_items: ({ runId, itemIds, groupId, edit }) => {
@@ -299,7 +361,10 @@ export function importHandlers(emit) {
     start_import: ({ runId }) => { const r = run(runId); r.status = 'copying'; r.startedAt = new Date().toISOString(); copyRun(r); return view(r); },
     resume_import: ({ runId, retryFailed }) => {
       const r = run(runId);
-      if (retryFailed) for (const i of items) if (i.copyStatus === 'failed') Object.assign(i, { copyStatus: 'pending', error: null });
+      if (retryFailed) for (const i of items) {
+        if (i.copyStatus === 'failed') Object.assign(i, { copyStatus: 'pending', error: null });
+        if (i.secondStatus === 'failed') Object.assign(i, { secondStatus: 'pending', secondError: null });
+      }
       Object.assign(r, { status: 'copying', error: null, finishedAt: null, summary: null });
       items.sort((a, b) => (b.copyStatus === 'cataloged') - (a.copyStatus === 'cataloged'));
       copyRun(r);
@@ -316,7 +381,7 @@ export function importHandlers(emit) {
     },
     get_import_preview: ({ itemId }) => stars(itemId),
     browse_directories: ({ path }) => {
-      const dirs = { '': ['D:\\Astro', 'E:\\'], 'E:\\': ['E:\\ASIAIR'], 'E:\\ASIAIR': ['E:\\ASIAIR\\Autorun', 'E:\\ASIAIR\\Plan'], 'D:\\Astro': ['D:\\Astro\\Library'] }[path ?? ''] ?? [];
+      const dirs = { '': ['D:\\Astro', 'E:\\', 'F:\\'], 'F:\\': ['F:\\Astro copies'], 'E:\\': ['E:\\ASIAIR'], 'E:\\ASIAIR': ['E:\\ASIAIR\\Autorun', 'E:\\ASIAIR\\Plan'], 'D:\\Astro': ['D:\\Astro\\Library'] }[path ?? ''] ?? [];
       return { current: path || '/', parent: null, directories: dirs.map((p) => ({ name: p.split('\\').filter(Boolean).pop(), path: p })) };
     },
   };

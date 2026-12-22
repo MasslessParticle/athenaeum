@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ImportItem, ImportRun, ImportRunStatus, ImportSummary } from '../types/import';
-import { deferred, ImportBackend, makeItem, makeRun } from '../test/importBackend';
+import { deferred, ImportBackend, makeCounts, makeItem, makeRun } from '../test/importBackend';
 import { NavHistoryProvider } from '../contexts/NavHistoryContext';
 import Import from './Import';
 
@@ -37,7 +37,7 @@ const summary = (over: Partial<ImportSummary> = {}): ImportSummary => ({
   copied: 5, adopted: 0, skippedKnown: 0, skippedUnticked: 0, skippedReview: 0, failed: 0, bytes: 250_000_000,
   secondCopied: 0, secondFailed: 0, allVerified: true, lightsWithoutCalibration: [], followUpErrors: [], ...over,
 });
-const counts = (over: Partial<ImportRun['counts']> = {}) => ({ found: 5, selected: 5, known: 0, needsReview: 0, copied: 5, failed: 0, ...over });
+const counts = (over: Partial<ImportRun['counts']> = {}) => makeCounts({ found: 5, selected: 5, copied: 5, ...over });
 
 const conflict = (id: number): ImportItem => makeItem(id, {
   fileName: `odd_${id}.fit`, relPath: `Flat/odd_${id}.fit`, suggestedType: 'Flat', reviewReasons: ['type_conflict'], selected: false, exptime: 2,
@@ -502,4 +502,159 @@ it('leaks no listener through a StrictMode double mount', async () => {
   unmount();
   expect(backend.listening('import-progress')).toBe(0);
   expect(backend.listening('import-complete')).toBe(0);
+});
+
+const SECOND = 'F:\\Copies';
+const withSecond = (id: number, status: ImportRunStatus, over: Partial<ImportRun> = {}) => makeRun(id, status, { secondCopyPath: SECOND, ...over });
+const inHistory = async (name: RegExp) => { fireEvent.click(await button('Past imports')); fireEvent.click(await screen.findByRole('row', { name })); };
+
+describe('the second copy', () => {
+  it('is off until a folder is chosen, and is dropped again with one click', async () => {
+    review([makeItem(1)]);
+    page();
+    const panel = within(await screen.findByRole('region', { name: 'Second copy' }));
+    expect(panel.getByRole('button', { name: 'Choose second folder' })).toBeTruthy();
+    expect(panel.queryByRole('button', { name: 'No second copy' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Space for the second copy' })).toBeNull();
+  });
+
+  it('says that the remembered drive is not there, and goes on without it in one click', async () => {
+    const why = `The folder for the second copy ${SECOND} is not available. Connect its drive, or choose another folder.`;
+    review([makeItem(1)]);
+    backend.options = { ...backend.options, secondCopyPath: SECOND };
+    backend.runs = [withSecond(1, 'ready', { options: backend.options })];
+    backend.secondBlockers = [why];
+    page();
+    const panel = within(await screen.findByRole('region', { name: 'Second copy' }));
+    expect(panel.getByText(SECOND)).toBeTruthy();
+    expect(panel.getByText(why)).toBeTruthy();
+    expect((await button('Import 1 frame, 50 MB') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(await button('Go on without a second copy'));
+    await waitFor(async () => expect((await button('Import 1 frame, 50 MB') as HTMLButtonElement).disabled).toBe(false));
+    expect(backend.calls('set_import_options').map((c) => c.options.secondCopyPath)).toEqual([null]);
+    expect(screen.queryByText(why)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Go on without a second copy' })).toBeNull();
+  });
+
+  it('says when the library is complete and the card is not needed any more', async () => {
+    const of = (over: Partial<ImportRun['counts']>) => withSecond(1, 'copying', { counts: counts({ toCatalog: 5, ...over }) });
+    backend.runs = [of({ copied: 3 })];
+    page();
+    expect(await screen.findByText('Importing 5 frames')).toBeTruthy();
+    expect(screen.queryByText(/card is no longer needed/)).toBeNull();
+    // The counts still say three files: not a word about the card until they are read again.
+    const answer = deferred<ImportRun[]>();
+    backend.routes.list_imports = () => answer.promise;
+    act(() => backend.emit('import-progress', {
+      runId: 1, phase: 'copying', place: 'second', current: 1, total: 5, bytesDone: 300, bytesTotal: 500, currentFile: 'Light/frame_0001.fit',
+    }));
+    expect(await screen.findByText('Making the second copies')).toBeTruthy();
+    expect(document.body.textContent).toContain('1 of 5 second copies');
+    expect(screen.queryByText(/card is no longer needed/)).toBeNull();
+    await act(async () => { answer.resolve([of({ secondToCopy: 5 })]); });
+    expect(await screen.findByText(/The card is no longer needed for this import/)).toBeTruthy();
+  });
+
+  it('asks to keep the card when a file did not get into the library', async () => {
+    backend.runs = [withSecond(1, 'copying', { counts: counts({ copied: 4, failed: 1, secondToCopy: 4, toCatalog: 4 }) })];
+    page();
+    expect(await screen.findByText('Making the second copies')).toBeTruthy();
+    expect(screen.getByText(/1 file could not be copied into the library. Keep the card/)).toBeTruthy();
+    expect(screen.queryByText(/no longer needed/)).toBeNull();
+  });
+
+  it('of a cancelled import never calls the library complete', async () => {
+    const left = counts({ copied: 3, toCopy: 0, secondToCopy: 3 });
+    backend.runs = [withSecond(1, 'interrupted', { counts: left })];
+    backend.routes.resume_import = () => withSecond(1, 'copying', { counts: left });
+    page();
+    expect(await screen.findByText('3 second copies are missing')).toBeTruthy();
+    expect(screen.queryByText(/card is not needed/)).toBeNull();
+    fireEvent.click(await button('Resume, 3 second copies left'));
+    expect(await screen.findByText(/2 files stayed on the card when this import was cancelled/)).toBeTruthy();
+    expect(screen.queryByText(/no longer needed/)).toBeNull();
+  });
+
+  it('that stopped is not a lost card: the library is complete, and Resume makes the rest', async () => {
+    backend.runs = [withSecond(1, 'interrupted', { error: 'The library is complete; second copies are missing.', counts: counts({ secondCopied: 2, secondToCopy: 3 }) })];
+    backend.routes.resume_import = () => withSecond(1, 'copying', { counts: counts({ secondCopied: 2, secondToCopy: 3 }) });
+    page();
+    expect(await screen.findByText('The library is complete, 3 second copies are missing')).toBeTruthy();
+    expect(screen.getByText(/The card is not needed any more/)).toBeTruthy();
+    fireEvent.click(await button('Resume, 3 second copies left'));
+    expect(await screen.findByText('Making the second copies')).toBeTruthy();
+    // Catalog and follow-up are behind this import.
+    expect(screen.queryByText('Adding to the catalog')).toBeNull();
+    expect(backend.calls('resume_import')).toEqual([{ runId: 1, retryFailed: false }]);
+  });
+
+  it('is part of the yes, and names both places', async () => {
+    backend.runs = [withSecond(1, 'done', { counts: counts({ secondCopied: 5 }), summary: summary({ secondCopied: 5 }) })];
+    page();
+    expect(await screen.findByText('Yes, all 5 selected files were copied and checked, and so are the second copies')).toBeTruthy();
+    expect(screen.getByText(SECOND)).toBeTruthy();
+  });
+
+  it('that is missing makes the answer a no, and can still be made', async () => {
+    backend.runs = [withSecond(1, 'cancelled', { counts: counts({ secondCopied: 3, secondToCopy: 2 }), summary: summary({ secondCopied: 3, allVerified: false }) })];
+    backend.routes.resume_import = () => withSecond(1, 'copying', { counts: counts({ secondCopied: 3, secondToCopy: 2 }) });
+    page();
+    expect(await screen.findByText(/^No, .*the library has every file, but 2 second copies are missing/)).toBeTruthy();
+    // Reading the card again would not help.
+    expect(screen.queryByRole('button', { name: 'Read this folder again' })).toBeNull();
+    fireEvent.click(await button('Make 2 missing second copies'));
+    await waitFor(() => expect(backend.calls('resume_import')).toEqual([{ runId: 1, retryFailed: true }]));
+  });
+});
+
+describe('past imports', () => {
+  it('lists them newest first with what is open, and opens one with its retry', async () => {
+    backend.runs = [
+      makeRun(4, 'ready'),
+      withSecond(3, 'done', { sourcePath: 'E:\\Night3', counts: counts({ secondCopied: 4, secondFailed: 1 }), summary: summary({ secondCopied: 4, secondFailed: 1, allVerified: false }) }),
+      makeRun(2, 'cancelled', { sourcePath: 'E:\\Night2', counts: counts({ copied: 2, toCopy: 0 }), summary: summary({ copied: 2, allVerified: false }) }),
+      makeRun(1, 'done', { sourcePath: 'E:\\Night1', counts: counts(), summary: summary() }),
+    ];
+    backend.items = [makeItem(1, { secondStatus: 'failed', secondError: 'The drive refused it.' })];
+    backend.routes.resume_import = () => withSecond(3, 'copying', { counts: counts({ secondCopied: 4, secondToCopy: 1 }) });
+    page();
+    fireEvent.click(await button('Past imports'));
+    const rows = (await screen.findAllByRole('row')).filter((r) => /E:/.test(r.textContent ?? ''));
+    expect(rows.map((r) => /Night\d/.exec(r.textContent ?? '')?.[0])).toEqual(['Night3', 'Night2', 'Night1']);
+    expect(rows[0].textContent).toContain('1 second copy missing');
+    expect(rows[1].textContent).toContain('Cancelled');
+    expect(rows[1].textContent).toContain('3 files not copied');
+    expect(rows[2].textContent).toMatch(/Complete.*Nothing/);
+    fireEvent.click(rows[0]);
+    expect(await screen.findByText(/The drive refused it\./)).toBeTruthy();
+    fireEvent.click(await button('Retry failed'));
+    expect(await screen.findByText('Making the second copies')).toBeTruthy();
+    expect(backend.calls('resume_import')).toEqual([{ runId: 3, retryFailed: true }]);
+  });
+
+  it('keeps the review as it was', async () => {
+    review([makeItem(1), makeItem(2)]);
+    page();
+    fireEvent.click(await button('Open M 31 Lights Ha'));
+    await row('frame_0001.fit');
+    fireEvent.click(await button('Past imports'));
+    expect(await screen.findByText(/No imports yet/)).toBeTruthy();
+    fireEvent.click(await button('Back to import'));
+    expect(await row('frame_0001.fit')).toBeTruthy();
+  });
+
+  it('can only be looked at while an import runs', async () => {
+    backend.runs = [
+      makeRun(2, 'copying', { counts: counts({ copied: 1 }) }),
+      makeRun(1, 'done', { sourcePath: 'E:\\Night1', counts: counts({ copied: 4, failed: 1 }), summary: summary({ copied: 4, failed: 1, allVerified: false }) }),
+    ];
+    page();
+    await inHistory(/Night1/);
+    expect(await screen.findByText('No, 1 of 5 selected files is missing')).toBeTruthy();
+    expect((await button('Retry failed') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Another import is running/)).toBeTruthy();
+    fireEvent.click(await button('Back to the running import'));
+    expect(await screen.findByText('Importing 5 frames')).toBeTruthy();
+    expect(backend.calls('resume_import')).toEqual([]);
+  });
 });

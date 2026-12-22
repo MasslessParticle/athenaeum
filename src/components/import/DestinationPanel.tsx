@@ -9,7 +9,7 @@ import { count, errorText, folderTree, formatSize, TEMPLATE_FIELDS, TEMPLATE_TOK
 
 type ChangeOptions = (patch: (o: ImportOptions) => ImportOptions) => Promise<void>;
 
-/** Right panel: the library folder, the room in it, what runs after the copy, and the folders the import will make. */
+/** Right panel: the library folder, the room in it, the second copy, what runs after the copy, and the folders the import will make. */
 export function DestinationPanel({ options, optionsError, overview, onChange, onReload, className = '' }: {
   options: ImportOptions | null;
   optionsError: string | null;
@@ -31,7 +31,8 @@ export function DestinationPanel({ options, optionsError, overview, onChange, on
       ) : (
         <div className="flex flex-col gap-4 text-[12px] text-content-muted">
           <Library path={options.libraryPath} onChange={onChange} />
-          {overview && options.libraryPath && <Space overview={overview} />}
+          {overview && options.libraryPath && <Space label="Space" needs={overview.space.requiredBytes} free={overview.space.freeBytes} fits={fits(overview, false)} />}
+          <SecondCopy path={options.secondCopyPath} overview={overview} onChange={onChange} />
           <FollowUp followUp={options.followUp} onChange={onChange} />
           <Templates templates={options.templates} onChange={onChange} />
           {overview && <Folders overview={overview} />}
@@ -62,16 +63,54 @@ function Library({ path, onChange }: { path: string | null; onChange: ChangeOpti
   );
 }
 
-function Space({ overview }: { overview: ImportPlanPage }) {
-  const { requiredBytes, freeBytes, ok } = overview.space;
+/** Off unless a folder is chosen. What stands in its way is said here too, beside the way out of it. */
+function SecondCopy({ path, overview, onChange }: { path: string | null; overview: ImportPlanPage | null; onChange: ChangeOptions }) {
+  const [error, setError] = useState<string | null>(null);
+  const onError = useCallback((err: unknown) => setError(errorText(err)), []);
+  const set = useCallback((secondCopyPath: string | null) => {
+    setError(null);
+    onChange((o) => ({ ...o, secondCopyPath })).catch(onError);
+  }, [onChange, onError]);
+  const folder = useFolderChoice(set, onError);
+  const blockers = path && overview ? overview.secondBlockers : [];
+  const { secondRequiredBytes, secondFreeBytes } = overview?.space ?? { secondRequiredBytes: null, secondFreeBytes: null };
   return (
-    <section aria-label="Space" className="flex flex-col gap-1">
+    <section aria-label="Second copy" className="flex flex-col gap-1.5">
+      <h3 className="font-semibold text-content">Second copy <span className="font-normal text-content-faint">optional</span></h3>
+      {path
+        ? <p className="break-all font-mono text-[11.5px] leading-[1.45] text-content">{path}</p>
+        : <p>Put the same files on another drive too, checked the same way.</p>}
+      {blockers.map((b) => <p key={b} className="break-words text-warning">{b}</p>)}
+      {path && overview && secondRequiredBytes !== null && (secondFreeBytes !== null || blockers.length === 0) && (
+        <Space label="Space for the second copy" needs={secondRequiredBytes} free={secondFreeBytes} fits={fits(overview, true)} />
+      )}
+      <div className="flex flex-wrap gap-1.5">
+        <Button onClick={() => void folder.choose()}><FolderOpen size={13} /> {path ? 'Change' : 'Choose second folder'}</Button>
+        {path && <Button onClick={() => set(null)}>No second copy</Button>}
+      </div>
+      {error && <p role="alert" className="text-error">{error}</p>}
+      <FolderBrowserModal {...folder.browser} scope="scan" title="Folder for the second copy" />
+    </section>
+  );
+}
+
+/** Whether one place has the room. With both on one drive only their sum may be too much: that is the second copy's. */
+function fits({ space: s }: ImportPlanPage, second: boolean): boolean {
+  if (s.ok) return true;
+  const alone = (needs: number | null, free: number | null) => needs === null || free === null || needs <= free;
+  const both = alone(s.requiredBytes, s.freeBytes) && alone(s.secondRequiredBytes, s.secondFreeBytes);
+  return second ? !both && alone(s.secondRequiredBytes, s.secondFreeBytes) : alone(s.requiredBytes, s.freeBytes);
+}
+
+function Space({ label, needs, free, fits: ok }: { label: string; needs: number; free: number | null; fits: boolean }) {
+  return (
+    <section aria-label={label} className="flex flex-col gap-1">
       <p className="flex justify-between gap-2 tabular-nums">
-        {requiredBytes > 0 ? <span>Needs <span className={`font-semibold ${ok ? 'text-content' : 'text-error'}`}>{formatSize(requiredBytes)}</span> with spare</span> : <span>Needs no space</span>}
-        <span>{freeBytes === null ? 'Free space unknown' : `${formatSize(freeBytes)} free`}</span>
+        {needs > 0 ? <span>Needs <span className={`font-semibold ${ok ? 'text-content' : 'text-error'}`}>{formatSize(needs)}</span> with spare</span> : <span>Needs no space</span>}
+        <span>{free === null ? 'Free space unknown' : `${formatSize(free)} free`}</span>
       </p>
-      {freeBytes !== null && (
-        <Bar className="!h-1.5" total={Math.max(freeBytes, requiredBytes, 1)} segments={[{ value: requiredBytes, className: ok ? 'bg-accent' : 'bg-error' }]} />
+      {free !== null && (
+        <Bar className="!h-1.5" total={Math.max(free, needs, 1)} segments={[{ value: needs, className: ok ? 'bg-accent' : 'bg-error' }]} />
       )}
     </section>
   );

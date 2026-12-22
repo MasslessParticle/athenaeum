@@ -7,6 +7,7 @@ import type { ImportCompleteEvent, ImportProgressEvent, ImportRun } from '../typ
 
 /** Events can be lost (a dropped connection, a laptop asleep), so a running import is also asked about. */
 const POLL_MS = 5_000;
+const NO_RUNS: ImportRun[] = [];
 const DISMISSED_KEY = 'athenaeum.import.dismissedRun';
 
 function readDismissed(): number | null {
@@ -51,6 +52,7 @@ export function useImportRun() {
 
   const runRef = useRef(run);
   runRef.current = run;
+  const placeRef = useRef<ImportProgressEvent['place']>(null);
   // Only the newest answer about the runs is used; a command's own answer also outdates a list still on its way.
   const ticket = useRef(0);
   // Runs that ended while a command was in flight: its answer would put them back to running.
@@ -84,6 +86,9 @@ export function useImportRun() {
       // An event that overtook its command's answer, or that trails the end of its run, changes nothing.
       if (!shown || shown.id !== p.runId || !isActive(shown.status)) return;
       setProgress(p);
+      // The library's last word, how many files failed, is in its counts: whether the card is still needed hangs on it.
+      if (p.place === 'second' && placeRef.current !== 'second') void refresh();
+      placeRef.current = p.place ?? null;
       if (p.phase === 'copying') setSamples((s) => addSample(s, { at: Date.now(), bytes: p.bytesDone }));
       if (p.phase !== shown.status) {
         setRuns((list) => list?.map((r) => (r.id === p.runId ? { ...r, status: p.phase } : r)) ?? null);
@@ -107,6 +112,7 @@ export function useImportRun() {
   useEffect(() => {
     if (!active) {
       setProgress(null);
+      placeRef.current = null;
       setSamples([]);
       setCancelling(false);
       return undefined;
@@ -158,6 +164,24 @@ export function useImportRun() {
     }
   }, []);
 
+  /** End an interrupted run as it is. A worker still catalogs what was copied, so it runs once more. */
+  const end = useCallback(async (id: number): Promise<boolean> => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await cancelImport(id);
+      setChosen(id);
+      await refresh();
+      return true;
+    } catch (err) {
+      console.error('[useImportRun] cancel_import failed:', err);
+      setActionError(errorText(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }, [refresh]);
+
   /** Put the shown run away and offer a new source. A finished one stays away; an interrupted one is only set aside. */
   const another = useCallback(() => {
     const shown = runRef.current;
@@ -169,12 +193,15 @@ export function useImportRun() {
     setChosen('none');
   }, []);
 
+  const clearError = useCallback(() => setActionError(null), []);
   const show = useCallback((id: number) => { setActionError(null); setChosen(id); }, []);
 
   return {
     loading: runs === null && loadError === null,
     loadError,
     run,
+    /** Every import, newest first. */
+    runs: runs ?? NO_RUNS,
     /** An interrupted import that is not the one on screen. */
     interrupted: runs?.find((r) => isResumable(r) && r.id !== run?.id) ?? null,
     progress,
@@ -187,8 +214,10 @@ export function useImportRun() {
     start,
     resume,
     cancel,
+    end,
     another,
     show,
+    clearError,
   };
 }
 

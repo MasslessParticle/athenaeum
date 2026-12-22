@@ -15,7 +15,7 @@ const failuresOf = (i: ImportItem): ImportFailure[] => [
 
 /** The files of an ended import that failed, with why; a run without failures reads nothing. */
 export function useImportFailures(run: ImportRun): { failures: ImportFailure[]; loading: boolean; error: string | null } {
-  const expected = run.counts.failed + (run.summary?.secondFailed ?? 0);
+  const expected = run.counts.failed + run.counts.secondFailed;
   const [state, setState] = useState<{ failures: ImportFailure[]; loading: boolean; error: string | null }>({ failures: [], loading: expected > 0, error: null });
   useEffect(() => {
     let cancelled = false;
