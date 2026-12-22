@@ -115,15 +115,30 @@ export async function refresh(root) {
   fs.mkdirSync(devDir, { recursive: true });
 
   // A stale WAL/SHM pair from a previous dev run must not shadow the fresh copy.
-  for (const suffix of ['', '-wal', '-shm']) fs.rmSync(devDb + suffix, { force: true });
+  const remove = () => { for (const suffix of ['', '-wal', '-shm']) fs.rmSync(devDb + suffix, { force: true }); };
+  remove();
+  try {
+    await copyAndWipe(sourceDb, devDb);
+  } catch (err) {
+    // Until the wipe is through, the copy is signed in as the normal app: the next dev start must not find it.
+    try {
+      remove();
+    } catch (left) {
+      throw new Error(`${err.message}; the copy still has the normal app's identity and could not be removed, delete ${devDb} by hand (${left.message})`);
+    }
+    throw err;
+  }
+  console.log('done — dev catalog refreshed (fresh sync identity, signed-out account) — close the dev app before re-running');
+  console.log('the copy still names your real image folders: deleting or archiving in the dev app acts on the real files');
+}
 
+async function copyAndWipe(sourceDb, devDb) {
   for (const suffix of ['', '-wal']) {
     if (fs.existsSync(sourceDb + suffix)) fs.copyFileSync(sourceDb + suffix, devDb + suffix);
   }
   // A running app may write between the two copies: the pair is one moment of the catalog only if neither has changed.
   for (const suffix of ['', '-wal']) {
     if ((await hashFile(sourceDb + suffix)) !== (await hashFile(devDb + suffix))) {
-      for (const s of ['', '-wal']) fs.rmSync(devDb + s, { force: true });
       throw new Error('the catalog changed while it was being copied — close Athenaeum and run this again');
     }
   }
@@ -147,8 +162,6 @@ export async function refresh(root) {
   } finally {
     dev.close();
   }
-  console.log('done — dev catalog refreshed (fresh sync identity, signed-out account) — close the dev app before re-running');
-  console.log('the copy still names your real image folders: deleting or archiving in the dev app acts on the real files');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {

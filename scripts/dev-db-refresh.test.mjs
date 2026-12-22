@@ -91,6 +91,27 @@ describe('dev-db-refresh', () => {
     expect(fs.existsSync(dev)).toBe(false);
   });
 
+  it('leaves no copy with the normal app\'s identity when it fails', () => {
+    // No database at all, and one whose identity cannot be wiped.
+    const spoil = [
+      () => fs.writeFileSync(path.join(source, 'athenaeum.db'), Buffer.alloc(8192, 7)),
+      () => {
+        const db = new DatabaseSync(path.join(source, 'athenaeum.db'));
+        db.exec("CREATE TRIGGER keep BEFORE DELETE ON settings BEGIN SELECT RAISE(ABORT, 'kept'); END");
+        db.close();
+      },
+    ];
+    for (const how of spoil.reverse()) {
+      how();
+      const before = sourceFiles();
+      const r = run();
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('dev catalog not refreshed');
+      expect(fs.readdirSync(dev)).toEqual([]);
+      expect(sourceFiles()).toEqual(before);
+    }
+  });
+
   it('no spelling of an upstream folder is a target', () => {
     for (const name of ['com.vsharifov.athenaeum', 'com.vsharifov.athenaeum.dev', 'COM.VSHARIFOV.ATHENAEUM']) {
       expect(() => assertNotUpstream(path.join(root, name, 'x', 'athenaeum.db'))).toThrow('refusing');
