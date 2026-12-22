@@ -664,7 +664,7 @@ fn judge(job: &Job<'_>, items: &[ImportItem], item: &ImportItem, side: Side, doi
             return Verdict::Stop(gone(what, &root.path, &e.to_string()));
         }
     }
-    if side == Side::Second
+    if side == to.0
         && (error.kind() == io::ErrorKind::ReadOnlyFilesystem
             || (error.kind() == io::ErrorKind::PermissionDenied && !copy::can_write(&own.1.path, job.run_id)))
     {

@@ -326,6 +326,28 @@ fn a_second_drive_that_refuses_writes_interrupts() {
     assert_library_only(&b, id, "Nothing can be written to");
 }
 
+/// The library is no different: without this every file of a night would fail for itself.
+#[test]
+fn a_library_that_refuses_writes_interrupts() {
+    let b = Bench::new();
+    load(&b);
+    let id = b.scan();
+    protect(&b.library, true);
+    if std::fs::write(b.library.join("probe"), b"x").is_ok() {
+        // root on Linux
+        protect(&b.library, false);
+        return;
+    }
+    let status = copy(&b, id);
+    protect(&b.library, false);
+    assert_eq!(status, ImportRunStatus::Interrupted);
+    let run = stored(&b, id);
+    assert!(run.error.unwrap().contains("Nothing can be written to"));
+    assert_eq!((run.counts.copied, run.counts.failed), (0, 0));
+    assert_eq!(resume(&b, id), ImportRunStatus::Done);
+    assert_eq!(stored(&b, id).counts.copied, 5);
+}
+
 /// One folder or file the drive refuses is that file's failure.
 #[test]
 fn one_second_copy_that_fails_does_not_stop_the_rest_and_can_be_tried_again() {
