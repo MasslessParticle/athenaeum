@@ -13,6 +13,9 @@ pub mod header_fallbacks;
 // Missing-files listing, recheck, sync, ignore / unignore and purge. Ungated: db + zip_store only.
 pub mod missing_files;
 pub mod scan_roots;
+// Import of a night into the library: source read, plan, copy, history, saved options. Ungated: only the follow-up's
+// grouping and analysis need render+solver, inside `import`.
+pub mod import;
 // Zip commands that change the catalog (permanent unpack of foreign zip-resident frames). Ungated.
 pub mod zip;
 // Sky-map spatial queries (imaging locations, rectangular selection). Ungated:
