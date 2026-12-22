@@ -76,10 +76,27 @@ describe('review', () => {
     review([makeItem(1, { object: null, reviewReasons: ['no_target'], selected: false })]);
     page();
     fireEvent.click(await button('Set the target'));
+    expect(document.activeElement).toBe(await screen.findByLabelText('Target'));
     fireEvent.change(await screen.findByLabelText('Target'), { target: { value: 'M 33' } });
     fireEvent.click(await button('Correct 1 frame'));
     expect(await row('M 33 Lights Ha')).toBeTruthy();
     expect(edits()[0]).toEqual({ runId: 1, itemIds: [1], edit: { target: 'M 33' } });
+  });
+
+  it('goes from an answer to the next question, never to a file that cannot be read', async () => {
+    review([
+      conflict(1),
+      makeItem(2, { imageType: null, object: null, filter: null, night: null, reviewReasons: ['unreadable'], error: 'no END card', selected: false }),
+      makeItem(3, { object: null, filter: 'L', reviewReasons: ['no_target'], selected: false }),
+    ]);
+    page();
+    expect((await box('Import Cannot be read') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(await button('It is a flat'));
+    await waitFor(async () => expect((await row('frame_0003.fit')).getAttribute('aria-selected')).toBe('true'));
+    expect((await row('frame_0002.fit')).getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(await button('Import anyway'));
+    expect(await button('Import 2 frames, 100 MB')).toBeTruthy();
+    expect((await row('frame_0002.fit')).getAttribute('aria-selected')).toBe('false');
   });
 });
 
@@ -111,12 +128,22 @@ describe('ticks', () => {
       makeItem(3, { known: 'app_output', selected: false }),
     ]);
     page();
-    fireEvent.click(await button(/Already imported/));
+    fireEvent.click(await button(/You already have these/));
     fireEvent.click(await button(/^Open M 31 Lights Ha 2026-11-13/));
     expect((await box('Import frame_0003.fit') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText('In the catalog, Made by Athenaeum')).toBeTruthy();
     expect(screen.getByText('In the catalog')).toBeTruthy();
     fireEvent.click(await box('Import frame_0002.fit'));
     expect(await button('Import 2 frames, 100 MB')).toBeTruthy();
+    // Everything that can be ticked is: the group reads as full.
+    expect((await box('Import M 31 Lights Ha 2026-11-13') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('cannot tick a group of nothing but files Athenaeum made', async () => {
+    review([makeItem(1), makeItem(2, { known: 'app_output', selected: false })]);
+    page();
+    fireEvent.click(await button(/You already have these/));
+    expect((await box('Import M 31 Lights Ha 2026-11-13') as HTMLInputElement).disabled).toBe(true);
   });
 });
 
@@ -285,14 +312,27 @@ it('stays on the summary when the end overtakes the answer to the start', async 
 
 describe('summary', () => {
   it('says no first, names each failed file with its reason, and retries only those', async () => {
-    backend.items = [makeItem(1), makeItem(2, { copyStatus: 'failed', error: 'the file changed since the review' })];
+    backend.items = [makeItem(1), makeItem(2, { copyStatus: 'failed', error: 'The file has changed since the review.' })];
     backend.runs = [makeRun(1, 'done', { counts: counts({ found: 2, selected: 2, copied: 1, failed: 1 }), summary: summary({ copied: 1, failed: 1, allVerified: false }) })];
     backend.routes.resume_import = () => backend.runs[0];
     page();
     expect(await screen.findByText('No, 1 of 2 selected files is missing')).toBeTruthy();
-    expect(await screen.findByText('the file changed since the review')).toBeTruthy();
+    expect(await screen.findByText('The file has changed since the review.')).toBeTruthy();
     fireEvent.click(await button('Retry failed'));
     await waitFor(() => expect(backend.calls('resume_import')).toEqual([{ runId: 1, retryFailed: true }]));
+    // It failed again: said, and the way that does help is at hand.
+    expect(await screen.findByText('Tried again, 1 file still failed')).toBeTruthy();
+    fireEvent.click(await button('Read this folder again'));
+    await waitFor(() => expect(backend.calls('scan_import_source')).toHaveLength(1));
+    expect(backend.calls('get_import_plan').filter((c) => c.failedOnly)).toEqual([{ runId: 1, groupId: null, offset: 0, limit: 200, failedOnly: true }]);
+  });
+
+  it('says beside the yes what is not in the library, and which files were there before', async () => {
+    backend.runs = [makeRun(1, 'done', { counts: counts({ found: 8 }), summary: summary({ adopted: 2, skippedReview: 1, skippedUnticked: 2 }) })];
+    page();
+    expect(await screen.findByText('Yes, all 5 selected files are in the library and checked')).toBeTruthy();
+    expect(screen.getByText(/3 other frames of this folder were left out and are not in the library/)).toBeTruthy();
+    expect(screen.getByText('Already there').parentElement?.textContent).toBe('Already there2of these');
   });
 
   it('links lights without calibration to their object, and stays away once another folder is asked for', async () => {
@@ -321,9 +361,55 @@ it('offers an interrupted import before anything else and resumes it', async () 
   expect(backend.calls('resume_import')).toEqual([{ runId: 1, retryFailed: false }]);
 });
 
+it('calls a folder that was imported before done, not blocked', async () => {
+  review([makeItem(1, { known: 'imported_before', selected: false })]);
+  backend.blockers = ['No frames are ticked.'];
+  page();
+  expect(await screen.findByText('Nothing to import: you already have every frame of this folder.')).toBeTruthy();
+  expect(screen.queryByText('No frames are ticked.')).toBeNull();
+  expect((await button('Import') as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('says in words what the reading is at, and counts without a total while it looks for frames', async () => {
+  backend.runs = [makeRun(1, 'scanning')];
+  page();
+  expect(await screen.findByText('Reading the folder…')).toBeTruthy();
+  const at = (step: 'listing' | 'reading' | 'comparing', current: number, total: number) => act(() => backend.emit('import-progress', {
+    runId: 1, phase: 'scanning', step, current, total, bytesDone: 0, bytesTotal: 0, currentFile: null,
+  }));
+  at('listing', 1200, 0);
+  expect(screen.getByText('Looking for frames…')).toBeTruthy();
+  expect(screen.getByText('1,200 files so far')).toBeTruthy();
+  at('reading', 30, 3000);
+  expect(screen.getByText('Reading the headers…')).toBeTruthy();
+  expect(screen.getByText('30 of 3,000 files')).toBeTruthy();
+  at('comparing', 3000, 3000);
+  expect(screen.getByText('Comparing with your catalog…')).toBeTruthy();
+});
+
+it('admits that Athenaeum does not answer while an import runs', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    backend.runs = [makeRun(1, 'copying', { counts: counts({ copied: 2 }) })];
+    page();
+    expect(await screen.findByText(/The import goes on/)).toBeTruthy();
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    backend.routes.list_imports = () => { throw new Error('HTTP 502'); };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(await screen.findByText(/Athenaeum does not answer/)).toBeTruthy();
+    expect(screen.queryByText(/The import goes on/)).toBeNull();
+    backend.routes.list_imports = () => [makeRun(1, 'interrupted', { counts: counts({ copied: 2 }) })];
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(await screen.findByText('This import stopped with 3 files left')).toBeTruthy();
+    quiet.mockRestore();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('a reloaded window lands where the import is', () => {
   const lands: [ImportRunStatus, Partial<ImportRun>, RegExp][] = [
-    ['scanning', {}, /Reading the headers/],
+    ['scanning', {}, /Reading the folder/],
     ['ready', {}, /1 of 1 ticked/],
     ['copying', { counts: counts() }, /Importing 5 frames/],
     ['cataloging', { counts: counts() }, /^Adding to the catalog…$/],

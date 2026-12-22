@@ -10,8 +10,10 @@ import { filesLeft } from './runState';
 import { NotFrames } from './SourcePanel';
 
 /** What an ended import did. Its first line answers the question that matters before a card is wiped. */
-export function SummaryView({ run, busy, error, onRetry, onAnother, onReadAgain }: {
+export function SummaryView({ run, retried, busy, error, onRetry, onAnother, onReadAgain }: {
   run: ImportRun;
+  /** The failed files were tried again on this visit: a second failure must not look like a dead button. */
+  retried: boolean;
   busy: boolean;
   error: string | null;
   onRetry: () => void;
@@ -30,7 +32,7 @@ export function SummaryView({ run, busy, error, onRetry, onAnother, onReadAgain 
           <div className="min-w-0 flex-1">
             <h3 className="text-[20px] font-semibold leading-snug text-content">{answer(run)}</h3>
             <p className="mt-1 text-[12.5px] text-content-muted">
-              {good ? 'Every copy was read back and matches its original.' : run.error ?? 'Keep the originals until the missing files are copied.'}
+              {good ? `Every copy was read back and matches its original.${notCopied(s)}` : run.error ?? 'Keep the originals until the missing files are copied.'}
             </p>
           </div>
         </div>
@@ -38,16 +40,16 @@ export function SummaryView({ run, busy, error, onRetry, onAnother, onReadAgain 
         {error && <p role="alert" className="mt-3 text-[12.5px] text-error">{error}</p>}
         <div className="mt-4 flex flex-wrap items-center gap-2">
           {failed > 0 && <Button variant="primary" className="!px-4 !py-1.5 !text-[13px]" disabled={busy} onClick={onRetry}>Retry failed</Button>}
-          {!good && failed === 0 && <Button variant="primary" className="!px-4 !py-1.5 !text-[13px]" disabled={busy} onClick={onReadAgain}>Read this folder again</Button>}
+          {!good && <Button variant={failed > 0 ? 'default' : 'primary'} className="!px-4 !py-1.5 !text-[13px]" disabled={busy} onClick={onReadAgain}>Read this folder again</Button>}
           <Link to="/objects" className={`inline-flex items-center rounded border px-3 py-1.5 text-[13px] leading-[1.4] transition-colors ${good ? 'border-accent bg-accent font-semibold text-surface hover:border-accent-hover hover:bg-accent-hover' : 'border-border text-content-secondary hover:bg-surface-hover'}`}>
             Open Objects
           </Link>
           <Button className="!px-3 !py-1.5 !text-[13px]" disabled={busy} onClick={onAnother}>Import another folder</Button>
-          {run.finishedAt && <span className="ml-auto text-[12px] tabular-nums text-content-faint">{formatTimestamp(run.finishedAt)}</span>}
+          {run.finishedAt && <span className="ml-auto text-[12px] tabular-nums text-content-faint">Finished {formatTimestamp(run.finishedAt)}</span>}
         </div>
       </Card>
 
-      {failed > 0 && <Failures run={run} total={failed} />}
+      {failed > 0 && <Failures run={run} total={failed} retried={retried && !busy} />}
       {s && s.followUpErrors.length > 0 && (
         <Card className="!px-6" title="Steps after the copy that failed" subtitle="The copied files are not affected.">
           <ul className="flex flex-col gap-1 text-[12px] text-warning">{s.followUpErrors.map((e, n) => <li key={n}>{e}</li>)}</ul>
@@ -59,16 +61,26 @@ export function SummaryView({ run, busy, error, onRetry, onAnother, onReadAgain 
   );
 }
 
+/** Said beside the yes: frames that stay on the card alone are the ones a wipe would lose. */
+function notCopied(s: ImportSummary | null): string {
+  const n = s ? s.skippedReview + s.skippedUnticked : 0;
+  return n > 0 ? ` ${plural(n, 'other frame')} of this folder ${n === 1 ? 'was' : 'were'} left out and ${n === 1 ? 'is' : 'are'} not in the library.` : '';
+}
+
 function answer(run: ImportRun): string {
   const { selected, copied } = run.counts;
   const s = run.summary;
-  if (s?.allVerified) return `Yes, ${selected === 1 ? 'the selected file was' : `all ${count(selected)} selected files were`} copied and checked`;
+  if (s?.allVerified) {
+    // Files that were there before were compared, not copied.
+    const [one, many, what] = s.adopted > 0 ? ['is', 'are', 'in the library and checked'] : ['was', 'were', 'copied and checked'];
+    return `Yes, ${selected === 1 ? `the selected file ${one}` : `all ${count(selected)} selected files ${many}`} ${what}`;
+  }
   // Never "No. 3 of 278", which reads as a number.
   const stopped = run.status === 'cancelled' ? 'No, the import was cancelled and ' : 'No, ';
   const left = filesLeft(run);
   if (left > 0) {
     return copied === 0
-      ? `${stopped}none of the ${plural(selected, 'selected file')} ${selected === 1 ? 'was' : 'were'} copied`
+      ? `${stopped}${selected === 1 ? 'the selected file was not' : `none of the ${count(selected)} selected files were`} copied`
       : `${stopped}${count(left)} of ${plural(selected, 'selected file')} ${left === 1 ? 'is' : 'are'} missing`;
   }
   if (s && s.secondFailed > 0) return `${stopped}the library has every file, but ${plural(s.secondFailed, 'second copy', 'second copies')} failed`;
@@ -77,12 +89,10 @@ function answer(run: ImportRun): string {
 
 function Numbers({ run }: { run: ImportRun }) {
   const s = run.summary;
-  // `counts.copied` holds what is in the library, files that were there already included.
-  const there = s?.adopted ?? 0;
   const skipped = s ? s.skippedKnown + s.skippedUnticked + s.skippedReview : 0;
   const cells: [string, number, string, string?][] = [
-    ['Copied', Math.max(0, run.counts.copied - there), 'text-content', s ? formatSize(s.bytes) : undefined],
-    ['Already there', there, 'text-content'],
+    ['In the library', run.counts.copied, 'text-content', s ? formatSize(s.bytes) : undefined],
+    ...(s && s.adopted > 0 ? [['Already there', s.adopted, 'text-content', 'of these'] as [string, number, string, string]] : []),
     ['Left out', skipped, 'text-content'],
     ['Failed', run.counts.failed, run.counts.failed > 0 ? 'text-error' : 'text-content'],
     ...(s && s.secondCopied + s.secondFailed > 0 ? [['Second copies', s.secondCopied, 'text-content'] as [string, number, string]] : []),
@@ -101,10 +111,10 @@ function Numbers({ run }: { run: ImportRun }) {
   );
 }
 
-function Failures({ run, total }: { run: ImportRun; total: number }) {
+function Failures({ run, total, retried }: { run: ImportRun; total: number; retried: boolean }) {
   const { failures, loading, error } = useImportFailures(run);
   return (
-    <Card className="!px-6" title="Failed" subtitle={plural(total, 'file')}>
+    <Card className="!px-6" title="Failed" subtitle={retried ? `Tried again, ${plural(total, 'file')} still failed` : plural(total, 'file')}>
       {error ? <p role="alert" className="text-[12px] text-error">The list could not be loaded: {error}</p>
         : loading ? <p className="text-[12px] text-content-faint">Loading…</p>
           : (
@@ -118,6 +128,9 @@ function Failures({ run, total }: { run: ImportRun; total: number }) {
               {failures.length < total && <li className="text-content-faint">and {count(total - failures.length)} more</li>}
             </ul>
           )}
+      <p className="mt-3 text-[12px] text-content-muted">
+        Retry helps when a drive, a connection or another program was the cause. For a file that has changed, read the folder again; what was copied is not copied twice.
+      </p>
     </Card>
   );
 }
@@ -144,8 +157,8 @@ function Uncalibrated({ sets }: { sets: ImportUncalibratedLights[] }) {
 /** Every file of the source that is not in the library, with the reason. */
 function LeftOut({ run, summary }: { run: ImportRun; summary: ImportSummary | null }) {
   const reasons: [number, ReactNode][] = summary ? [
-    [summary.skippedKnown, 'already imported or in the catalog'],
-    [summary.skippedReview, 'still needed review'],
+    [summary.skippedKnown, 'you already have'],
+    [summary.skippedReview, 'still needed review or could not be read'],
     [summary.skippedUnticked, 'unticked by you'],
   ] : [];
   const shown = reasons.filter(([n]) => n > 0);

@@ -4,11 +4,13 @@ import { Button } from '../ui';
 import { formatSize, plural } from './importFormat';
 
 /** The one primary action of the plan, with what stands in its way beside it. */
-export function ImportFooter({ run, overview, updating, starting, error, onImport }: {
+export function ImportFooter({ run, overview, updating, busy, starting, error, onImport }: {
   run: ImportRun | null;
   overview: ImportPlanPage | null;
   /** Edits are still on their way, so the numbers are about to change. */
   updating: boolean;
+  /** A command about this import is on its way: another read of the folder replaces this plan. */
+  busy: boolean;
   starting: boolean;
   error: string | null;
   onImport: () => void;
@@ -17,9 +19,14 @@ export function ImportFooter({ run, overview, updating, starting, error, onImpor
   const selected = plan?.run.counts.selected ?? 0;
   const review = plan?.run.counts.needsReview ?? 0;
   const bytes = plan?.folders.reduce((n, f) => n + f.bytes, 0) ?? 0;
-  const blockers = plan?.blockers ?? [];
-  const ready = plan !== null && blockers.length === 0;
-  const waiting = run?.status === 'scanning' ? 'The import can start when the folder has been read.' : !run ? 'Choose the folder to import from first.' : null;
+  const counts = plan?.run.counts;
+  // A folder that was imported before is done, not blocked.
+  const nothingNew = counts !== undefined && counts.found > 0 && counts.known === counts.found && selected === 0;
+  const blockers = nothingNew ? [] : plan?.blockers ?? [];
+  const ready = plan !== null && blockers.length === 0 && !nothingNew;
+  const waiting = !run ? 'Choose the folder to import from first.'
+    : run.status === 'scanning' ? 'The import can start when the folder has been read.'
+      : run.status !== 'ready' ? 'Read this folder again, or choose another one.' : null;
   return (
     <div className="mt-3 flex shrink-0 items-center gap-4 rounded-lg border border-line bg-surface-elevated px-4 py-2.5">
       <div className="min-w-0 flex-1 text-[12.5px]" aria-live="polite">
@@ -31,6 +38,7 @@ export function ImportFooter({ run, overview, updating, starting, error, onImpor
             ))}
           </ul>
         )}
+        {nothingNew && !error && <p className="text-content-muted">Nothing to import: you already have every frame of this folder.</p>}
         {ready && !error && (
           <p className="text-content-muted">
             {review > 0 ? `${plural(review, 'frame')} in review will be left out. ` : ''}The originals stay where they are and are never changed.
@@ -38,7 +46,7 @@ export function ImportFooter({ run, overview, updating, starting, error, onImpor
         )}
         {waiting && !error && <p className="text-content-faint">{waiting}</p>}
       </div>
-      <Button variant="primary" className="!px-5 !py-2 !text-[14px]" disabled={!ready || updating || starting} onClick={onImport}>
+      <Button variant="primary" className="!px-5 !py-2 !text-[14px]" disabled={!ready || updating || busy || starting} onClick={onImport}>
         {starting ? 'Starting…' : selected > 0 ? `Import ${plural(selected, 'frame')}, ${formatSize(bytes)}` : 'Import'}
       </Button>
     </div>

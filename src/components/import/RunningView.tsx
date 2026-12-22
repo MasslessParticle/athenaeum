@@ -4,11 +4,13 @@ import { Button, Card, ProgressBar } from '../ui';
 import { count, followUpLabel, formatSize, plural, secondsLeft, timeLeftText, type ByteSample } from './importFormat';
 
 /** An import at work: which step, how far, and Cancel. */
-export function RunningView({ run, progress, samples, cancelling, onCancel }: {
+export function RunningView({ run, progress, samples, cancelling, lost, onCancel }: {
   run: ImportRun;
   progress: ImportProgressEvent | null;
   samples: ByteSample[];
   cancelling: boolean;
+  /** Asking how far it is fails: what is on screen may be over. */
+  lost: boolean;
   onCancel: () => void;
 }) {
   const steps = [
@@ -52,7 +54,7 @@ export function RunningView({ run, progress, samples, cancelling, onCancel }: {
         {steps.map((s, n) => (
           <li key={s.status} aria-current={n === at ? 'step' : undefined} className={`flex items-center gap-2 ${n === at ? 'font-semibold text-content' : 'text-content-faint'}`}>
             <span className="flex w-4 justify-center">
-              {n < at ? <Check size={14} className="text-success" /> : n === at ? <Loader2 size={14} className="animate-spin text-accent" /> : <span className="h-1.5 w-1.5 rounded-full bg-border" />}
+              {n < at ? <Check size={14} className="text-success" /> : n === at ? <Loader2 size={14} className={lost ? 'text-content-faint' : 'animate-spin text-accent'} /> : <span className="h-1.5 w-1.5 rounded-full bg-border" />}
             </span>
             {s.label}
             {n < at && <span className="sr-only">, done</span>}
@@ -61,8 +63,10 @@ export function RunningView({ run, progress, samples, cancelling, onCancel }: {
       </ol>
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-[12px] text-content-faint">You can leave this page. The import goes on.</p>
-        <Button disabled={cancelling} onClick={onCancel}>Cancel import</Button>
+        {lost
+          ? <p role="alert" className="min-w-0 flex-1 text-[12px] text-warning">Athenaeum does not answer, so these numbers may be old. Trying again every few seconds. The originals are safe.</p>
+          : <p className="text-[12px] text-content-faint">You can leave this page. The import goes on.</p>}
+        <Button disabled={cancelling || lost} onClick={onCancel}>Cancel import</Button>
       </div>
     </Card>
   );

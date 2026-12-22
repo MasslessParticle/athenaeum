@@ -29,14 +29,14 @@ export function InterruptedView({ run, busy, error, onResume, onAnother }: {
             {failed > 0 && ` ${plural(failed, 'file')} failed; you can try ${failed === 1 ? 'it' : 'them'} again when the rest is done.`}
           </p>
           <ProgressBar percent={selected > 0 ? (copied / selected) * 100 : 0} className="mt-4 !h-2" />
-          {run.error && <p className="mt-3 text-[12.5px] text-warning">{run.error}</p>}
+          {run.error && !error && <p className="mt-3 text-[12.5px] text-warning">{run.error}</p>}
           <dl className="mt-4 grid grid-cols-[auto_1fr] gap-x-3.5 gap-y-1 text-[12px]">
             <dt className="text-content-faint">From</dt>
             <dd className="break-all font-mono text-[11.5px] text-content">{run.sourcePath}</dd>
             <dt className="text-content-faint">To</dt>
             <dd className="break-all font-mono text-[11.5px] text-content">{run.libraryPath}</dd>
           </dl>
-          <p className="mt-2 text-[12px] text-content-faint">Make sure both folders are connected before you resume.</p>
+          {!run.error && !error && <p className="mt-2 text-[12px] text-content-faint">Make sure both folders are connected before you resume.</p>}
           {error && <p role="alert" className="mt-3 text-[12.5px] text-error">{error}</p>}
           <div className="mt-4 flex flex-wrap gap-2">
             <Button variant="primary" className="!px-4 !py-1.5 !text-[13px]" disabled={busy} onClick={onResume}>

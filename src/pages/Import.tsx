@@ -19,6 +19,8 @@ export default function Import() {
   const state = useImportRun();
   const { run } = state;
   const mode = modeOf(run);
+  /** The run whose failed files were tried again on this visit. */
+  const [retried, setRetried] = useState<number | null>(null);
   return (
     <div className="flex h-full min-h-0 flex-col p-4 pt-3">
       <div className="mb-3 flex shrink-0 items-center gap-2">
@@ -52,7 +54,7 @@ export default function Import() {
             <div className="min-h-0 flex-1 overflow-auto pb-4">
               {run && mode === 'running' && (
                 <>
-                  <RunningView run={run} progress={state.progress} samples={state.samples} cancelling={state.cancelling} onCancel={() => void state.cancel(run.id)} />
+                  <RunningView run={run} progress={state.progress} samples={state.samples} cancelling={state.cancelling} lost={state.loadError !== null} onCancel={() => void state.cancel(run.id)} />
                   {state.actionError && <p role="alert" className="mx-auto mt-3 max-w-[720px] text-[12.5px] text-error">{state.actionError}</p>}
                 </>
               )}
@@ -62,9 +64,10 @@ export default function Import() {
               {run && mode === 'summary' && (
                 <SummaryView
                   run={run}
+                  retried={retried === run.id}
                   busy={state.busy}
                   error={state.actionError}
-                  onRetry={() => void state.resume(run.id, true)}
+                  onRetry={() => { setRetried(run.id); void state.resume(run.id, true); }}
                   onAnother={state.another}
                   onReadAgain={() => void state.scan(run.sourcePath, run.libraryPath)}
                 />
@@ -137,7 +140,7 @@ function Setup({ state }: { state: ImportRunApi }) {
           <DestinationPanel options={plan.options} optionsError={plan.optionsError} overview={ready ? plan.overview : null} onChange={changeOptions} onReload={() => void plan.reloadOptions()} />
         </div>
       </div>
-      <ImportFooter run={run} overview={plan.overview} updating={plan.updating} starting={starting} error={state.actionError} onImport={() => void onImport()} />
+      <ImportFooter run={run} overview={plan.overview} updating={plan.updating} busy={state.busy} starting={starting} error={state.actionError} onImport={() => void onImport()} />
       <ConfirmDialog
         isOpen={replaceWith !== null}
         title="Read the folder again?"
