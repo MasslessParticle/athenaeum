@@ -3,6 +3,7 @@ import { FolderPlus, X } from 'lucide-react';
 import { api } from '../../api';
 import { pickDirectory } from '../../api/desktop';
 import { isTauri } from '../../utils/platform';
+import { useImportEnd } from '../../hooks/useImportEnd';
 import { useScanRootsWithAvailability } from '../../hooks/useTauri';
 import { useScanProgressContext } from '../../contexts/ScanProgressContext';
 import { useContentIndex } from '../../hooks/useContentIndex';
@@ -157,6 +158,9 @@ export default function FoldersTab({ selectSyncIncomingToken, onRootsChanged, on
     // own fetch, so nothing here depends on when it settles.
     onRootsChanged?.();
   }, [refreshScanRoots, refreshAux, onRootsChanged]);
+
+  // The first import adds its library to the watched folders.
+  useImportEnd(refreshAll);
 
   /**
    * The resolver's answer, normalized once: `undefined` = not fetched yet (fall
