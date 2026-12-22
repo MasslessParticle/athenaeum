@@ -349,6 +349,12 @@ fn an_imported_night_is_what_a_scan_and_the_apps_buttons_make_of_it() {
     let mut phases: Vec<&str> = heard.iter().map(|(_, p)| p["phase"].as_str().unwrap()).collect();
     phases.dedup();
     assert_eq!(phases, ["copying", "cataloging", "following_up"]);
+    // The scan goes over the files twice; that is one count, half of it when all are read and none is stored.
+    let cataloging = heard.iter().filter(|(_, p)| p["phase"] == "cataloging");
+    let counts: Vec<(i64, i64)> =
+        cataloging.map(|(_, p)| (p["current"].as_i64().unwrap(), p["total"].as_i64().unwrap())).collect();
+    assert!(counts.is_sorted() && counts.iter().all(|c| c.1 == 47), "{counts:?}");
+    assert!(counts.contains(&(23, 47)) && counts.last() == Some(&(47, 47)), "{counts:?}");
 
     // A scan finds nothing new, and changes nothing.
     let before = picture(&c);
@@ -395,6 +401,56 @@ fn lights_join_the_set_they_belong_to_and_nothing_else_moves() {
     let parked = "SELECT COUNT(*) FROM calibration_set_to_frames l JOIN frames fr ON fr.id = l.source_id
                   JOIN files f ON f.id = fr.file_id WHERE l.source_type = 'frame' AND f.filename = 'M42_old.fits'";
     assert_eq!(count(&c, parked), 0, "an archived set is not matched");
+}
+
+/// Two sets stored by earlier versions: seconds that rounded to 60 are read, and a position nobody can read concerns no
+/// import that brings nothing for it.
+#[test]
+fn a_set_with_an_odd_position_is_joined_or_passed_over() {
+    const M45: (&str, f64, f64) = ("M45", 56.75, 24.117);
+    let b = Bench::new();
+    let ctx = ctx_of(&b);
+    put(&b.library, "old/M45_old.fits", &light_at(M45, "L", "2026-11-20T05:00:00"));
+    put(&b.library, "old/M42_old.fits", &light_at(M42, "L", "2026-11-20T09:00:00"));
+    b.catalog(&b.library);
+    auto_generate_frame_sets(&ctx, None, None, &NullEmitter).unwrap();
+    {
+        let c = b.db.conn();
+        let place = "UPDATE frames_set SET objctra = ?2, objctdec = ?3 WHERE name = ?1";
+        assert_eq!(c.execute(place, ["M45", "03:46:60.0", "+24:06:60.0"]).unwrap(), 1);
+        assert_eq!(c.execute(place, ["M42", "somewhere", "+99"]).unwrap(), 1);
+    }
+    put(&b.card, "M45_new.fits", &light_at(M45, "L", "2026-12-13T05:00:00"));
+    let id = reviewed(&b);
+    assert_eq!(import(&b, &ctx, id), ImportRunStatus::Done);
+    assert_done(&b, id, "odd positions");
+    let sets = members(&b.db.conn());
+    let of = |set: &str, file: &str| (set.to_string(), file.to_string());
+    assert_eq!(sets, [of("M42", "M42_old.fits"), of("M45", "M45_new.fits"), of("M45", "M45_old.fits")]);
+}
+
+/// The events of a real scan of 4000 files, which showed as 10, 4000, 1151, 2351, 4000.
+#[test]
+fn the_passes_of_a_job_are_one_count() {
+    let b = Bench::new();
+    put(&b.card, "L_1.fits", &light("M31", 1));
+    let run = stored(&b, b.scan());
+    let told = Mutex::new(Vec::new());
+    let hears = Hears(|_: &str, p: &serde_json::Value| {
+        assert_eq!(p["total"], 4000);
+        told.lock().unwrap().push(p["current"].as_i64().unwrap());
+    });
+    let steps = run::Steps::new(&hears, &run, ImportRunStatus::Cataloging, 0);
+    let relay = steps.relay("scan-progress", "scan-complete", "").in_passes(&["processing", "inserting"], 4000);
+    let events = [
+        ("processing", 10, 4000), ("processing", 4000, 4000), ("inserting", 0, 4000), ("inserting", 1151, 4000),
+        ("inserting", 1101, 4000), ("inserting", 4000, 4000), ("calibrating", 0, 0), ("hashing", 1, 3), ("caching", 4000, 4000),
+    ];
+    for (phase, current, total) in events {
+        std::thread::sleep(std::time::Duration::from_millis(110));
+        relay.emit_json("scan-progress", serde_json::json!({ "phase": phase, "current": current, "total": total }));
+    }
+    assert_eq!(told.into_inner().unwrap(), [5, 2000, 2000, 2575, 2575, 4000, 4000, 4000, 4000]);
 }
 
 // ---- 2: corrections ----
@@ -475,7 +531,7 @@ const SURVIVED: i32 = 77;
 #[derive(Debug, Clone, Copy)]
 enum Death {
     At(Point, usize),
-    /// When the scan says for the nth time that a part of its work is complete.
+    /// When the scan has something to count for the nth time; the end of each of its passes is always told.
     Cataloging(usize),
 }
 
@@ -519,8 +575,7 @@ fn child_that_is_killed_late() {
     let told = AtomicUsize::new(0);
     let hears = Hears(|_: &str, p: &serde_json::Value| {
         if let (Death::Cataloging(nth), "cataloging") = (death, p["phase"].as_str().unwrap_or("")) {
-            let complete = p["total"].as_i64().unwrap() > 0 && p["current"] == p["total"];
-            if complete && told.fetch_add(1, Ordering::SeqCst) + 1 == nth {
+            if p["current"].as_i64().unwrap() > 0 && told.fetch_add(1, Ordering::SeqCst) + 1 == nth {
                 std::process::abort();
             }
         }
@@ -1036,14 +1091,18 @@ fn calibration_assigned_by_hand_stays() {
 
 /// A light with stars to measure.
 fn starry(seq: u64) -> Vec<u8> {
+    starry_at("M31", 10.68, seq)
+}
+
+fn starry_at(object: &str, ra: f64, seq: u64) -> Vec<u8> {
     let (data, w, h) = crate::test_support::fixture_field(seq, 1.0, 0.002);
     let mut out = Vec::new();
     let at = format!("DATE-OBS= '2026-12-13T05:0{seq}:00'");
     for text in [
         "SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    2",
         &format!("NAXIS1  = {w:>20}"), &format!("NAXIS2  = {h:>20}"), "BZERO   =                32768",
-        "BSCALE  =                    1", "OBJECT  = 'M31     '", "IMAGETYP= 'Light   '", "INSTRUME= 'ASI2600MM'",
-        "FILTER  = 'Ha      '", "XBINNING=                    1", "YBINNING=                    1", "EXPTIME =                300.0", "RA      =              10.6800",
+        "BSCALE  =                    1", &format!("OBJECT  = '{object:<8}'"), "IMAGETYP= 'Light   '", "INSTRUME= 'ASI2600MM'",
+        "FILTER  = 'Ha      '", "XBINNING=                    1", "YBINNING=                    1", "EXPTIME =                300.0", &format!("RA      = {ra:>20.4}"),
         "DEC     =              41.2700", &at, "END",
     ] {
         let mut card = [b' '; 80];
@@ -1075,7 +1134,7 @@ fn the_lights_are_analyzed_and_one_that_cannot_be_is_reported() {
     let s = summary(&b, id);
     assert!(s.all_verified);
     assert_eq!(s.follow_up_errors.len(), 1, "{:?}", s.follow_up_errors);
-    assert!(s.follow_up_errors[0].starts_with("1 light of M31 could not be analyzed. L_3.fits: Failed to read"), "{:?}", s.follow_up_errors);
+    assert!(s.follow_up_errors[0].starts_with("1 light of M31 could not be analyzed. L_3.fits: the file is incomplete or damaged"), "{:?}", s.follow_up_errors);
     assert_eq!(members(&c).len(), 3);
 }
 
@@ -1103,6 +1162,45 @@ fn a_cancel_during_the_follow_up_stops_only_that() {
     assert_eq!(members(&b.db.conn()).len(), 1);
     assert_eq!(count(&b.db.conn(), "SELECT COUNT(*) FROM frame_analysis"), 0);
     assert!(ctx.active_analyses.lock().unwrap().is_empty());
+}
+
+/// What the analysis finished before the cancel is kept, and the summary does not deny it.
+#[test]
+fn an_analysis_cancelled_in_part_is_not_finished() {
+    let b = Bench::new();
+    let ctx = ctx_of(&b);
+    put(&b.card, "L_1.fits", &starry_at("M31", 10.68, 1));
+    put(&b.card, "L_2.fits", &starry_at("M110", 100.0, 2));
+    let id = b.scan();
+    follow_up(&b, id, true, false, true);
+    let hears = Hears(|_: &str, p: &serde_json::Value| {
+        let what = p["currentFile"].as_str().unwrap();
+        if what.starts_with("Analyzing") && what.ends_with(".fits") {
+            active::cancel(b.db.path(), id);
+        }
+    });
+    run::start(&b.db.conn(), id).unwrap();
+    assert_eq!(go_with(&b, &ctx, id, &hears), ImportRunStatus::Done);
+    assert_eq!(count(&b.db.conn(), "SELECT COUNT(*) FROM frame_analysis"), 1);
+    let said = "Not finished because the import was cancelled: analyzing the lights.";
+    assert_eq!(summary(&b, id).follow_up_errors, [said]);
+}
+
+#[test]
+fn a_damaged_xisf_is_said_in_plain_words() {
+    let b = Bench::new();
+    let ctx = ctx_of(&b);
+    put_lights(&b.card);
+    let xisf = b.card.join("n2").join("M42_Ha_3.xisf");
+    let whole = std::fs::read(&xisf).unwrap();
+    std::fs::remove_dir_all(b.card.join("n1")).unwrap();
+    std::fs::remove_dir_all(b.card.join("n2")).unwrap();
+    put(&b.card, "M42.xisf", &whole[..whole.len() - 3000]);
+    let id = b.scan();
+    follow_up(&b, id, true, false, true);
+    assert_eq!(import(&b, &ctx, id), ImportRunStatus::Done);
+    let said = "1 light of M42 could not be analyzed. M42.xisf: the file is incomplete or damaged";
+    assert_eq!(summary(&b, id).follow_up_errors, [said]);
 }
 
 /// A part that fails is said and stops no other.

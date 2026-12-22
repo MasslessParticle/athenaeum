@@ -143,7 +143,8 @@ pub(super) fn catalog(
         .collect::<Result<_>>()?;
     // A flag of its own: neither a cancelled import nor `cancel_scan` on the root leaves a placed file out.
     let never = Arc::new(AtomicBool::new(false));
-    let relay = steps.relay("scan-progress", "scan-complete", "");
+    let passes = &["processing", "inserting"];
+    let relay = steps.relay("scan-progress", "scan-complete", "").in_passes(passes, items.len() as i64);
     let scan = scan_listed_files(&conn, &relay, &root.path, root.id, root.unique_camera, &files, never);
     fault!(ListScanned, &root.path)?;
 

@@ -229,7 +229,7 @@ pub(super) struct Steps<'a> {
 }
 
 impl<'a> Steps<'a> {
-    fn new(emitter: &'a dyn ProgressEmitter, run: &ImportRun, phase: ImportRunStatus, bytes: i64) -> Self {
+    pub(super) fn new(emitter: &'a dyn ProgressEmitter, run: &ImportRun, phase: ImportRunStatus, bytes: i64) -> Self {
         Self { emitter, run_id: run.id, phase, bytes_done: bytes, bytes_total: bytes, last: Mutex::new(None) }
     }
 
@@ -256,7 +256,7 @@ impl<'a> Steps<'a> {
     /// An emitter for a job of the app: its `progress` events become this run's, its `complete` event is dropped (the
     /// window raises a notification for it, and an import is one job), anything else passes.
     pub(super) fn relay(&self, progress: &'static str, complete: &'static str, prefix: &str) -> Relay<'_> {
-        Relay { steps: self, progress, complete, prefix: prefix.to_string() }
+        Relay { steps: self, progress, complete, prefix: prefix.to_string(), passes: &[], total: 0, reached: Mutex::new(0) }
     }
 }
 
@@ -265,6 +265,31 @@ pub(super) struct Relay<'a> {
     progress: &'static str,
     complete: &'static str,
     prefix: String,
+    /// The event's `phase` values that go over the same `total` things, each from its first to its last.
+    passes: &'static [&'static str],
+    total: i64,
+    /// The highest count told. Held while telling: a job may count on several threads.
+    reached: Mutex<i64>,
+}
+
+impl Relay<'_> {
+    /// Every pass is an equal share of one count to `total`. A phase that is not one of them leaves the count alone.
+    pub(super) fn in_passes(self, passes: &'static [&'static str], total: i64) -> Self {
+        Self { passes, total, ..self }
+    }
+
+    fn count(&self, payload: &serde_json::Value) -> (i64, i64) {
+        let of = |key: &str| payload[key].as_i64().unwrap_or(0);
+        let (current, total) = (of("current"), of("total"));
+        if self.passes.is_empty() {
+            return (current, total);
+        }
+        let pass = self.passes.iter().position(|p| payload["phase"] == *p);
+        let done = pass.filter(|_| total > 0).map_or(0, |pass| {
+            self.total * (pass as i64 * total + current.min(total)) / (self.passes.len() as i64 * total)
+        });
+        (done, self.total)
+    }
 }
 
 impl ProgressEmitter for Relay<'_> {
@@ -278,7 +303,10 @@ impl ProgressEmitter for Relay<'_> {
             if due || (now("total") > 0 && now("current") == now("total")) {
                 let file = payload["current_file"].as_str().unwrap_or("");
                 let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
-                self.steps.tell(now("current"), now("total"), &format!("{}{name}", self.prefix));
+                let mut reached = self.reached.lock().unwrap_or_else(|e| e.into_inner());
+                let (count, total) = self.count(&payload);
+                *reached = count.max(*reached);
+                self.steps.tell(*reached, total, &format!("{}{name}", self.prefix));
             }
         } else if event_name != self.complete {
             self.steps.emitter.emit_json(event_name, payload);

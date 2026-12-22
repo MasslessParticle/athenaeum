@@ -39,6 +39,7 @@ pub(super) fn follow_up(
     let light_ids: Vec<i64> = lights.iter().map(|f| f.frame_id).collect();
     let place = Path::new(&run.source_path);
     let mut not_done: Vec<&str> = Vec::new();
+    let mut not_finished: Vec<&str> = Vec::new();
 
     if options.group && !lights.is_empty() {
         if stopped() {
@@ -68,7 +69,7 @@ pub(super) fn follow_up(
         }
         for (at, (set_id, name)) in to_match.iter().enumerate() {
             if stopped() {
-                not_done.push("matching calibration");
+                if at > 0 { &mut not_finished } else { &mut not_done }.push("matching calibration");
                 break;
             }
             steps.tell(at as i64, to_match.len() as i64, &format!("Matching calibration: {name}"));
@@ -86,12 +87,18 @@ pub(super) fn follow_up(
         if cancelled_before {
             not_done.push("analyzing the lights");
         } else {
-            analyze(ctx, &sets, cancel, steps, place, &mut errors, &mut not_done)?;
+            match analyze(ctx, &sets, cancel, steps, place, &mut errors)? {
+                Analyzed::ToTheEnd => {}
+                Analyzed::InPart => not_finished.push("analyzing the lights"),
+                Analyzed::Nothing => not_done.push("analyzing the lights"),
+            }
         }
     }
-    if !not_done.is_empty() {
-        tracing::info!(run_id = run.id, parts = %not_done.join(", "), "import follow-up cancelled");
-        errors.push(format!("Not done because the import was cancelled: {}.", not_done.join(", ")));
+    for (what, parts) in [("Not finished", not_finished), ("Not done", not_done)] {
+        if !parts.is_empty() {
+            tracing::info!(run_id = run.id, what, parts = %parts.join(", "), "import follow-up cancelled");
+            errors.push(format!("{what} because the import was cancelled: {}.", parts.join(", ")));
+        }
     }
     Ok(errors)
 }
@@ -204,15 +211,19 @@ fn group(ctx: &ServiceContext, lights: &[i64], steps: &Steps<'_>, errors: &mut V
             let conn = database.conn();
             crate::auto_merge::find_candidates_for_set(&conn, set_id, threshold_deg)
         };
-        let joined = candidates.map_err(|e| format!("{e:#}")).and_then(|found| {
-            let ids: Vec<i64> = found.into_iter().map(|c| c.frame_id).filter(|id| mine.contains(id)).collect();
-            // A merge of nothing would still leave a row in the set's merge log.
-            if ids.is_empty() {
-                return Ok(());
+        let ids: Vec<i64> = match candidates {
+            Ok(found) => found.into_iter().map(|c| c.frame_id).filter(|id| mine.contains(id)).collect(),
+            // Nothing says that this import has lights for it; if it has, they form a set of their own.
+            Err(e) => {
+                tracing::warn!(set_id, error = %format!("{e:#}"), "frame set cannot be compared with import lights");
+                continue;
             }
-            auto_merge_new_frames_for_set(ctx, set_id, &ids, "button", &NullEmitter).map(drop).map_err(|e| e.to_string())
-        });
-        if let Err(e) = joined {
+        };
+        // A merge of nothing would still leave a row in the set's merge log.
+        if ids.is_empty() {
+            continue;
+        }
+        if let Err(e) = auto_merge_new_frames_for_set(ctx, set_id, &ids, "button", &NullEmitter) {
             tracing::error!(set_id, error = %e, "import lights could not join a frame set");
             errors.push(format!("New lights could not be added to {name}: {e}"));
         }
@@ -233,26 +244,35 @@ fn group(_: &ServiceContext, _: &[i64], _: &Steps<'_>, errors: &mut Vec<String>)
     Ok(())
 }
 
+/// How far the analysis came before a cancel. What it finished is kept.
+enum Analyzed {
+    ToTheEnd,
+    #[cfg_attr(not(feature = "render"), allow(dead_code))]
+    InPart,
+    #[cfg_attr(not(feature = "render"), allow(dead_code))]
+    Nothing,
+}
+
 /// One set after the other through the app's own analysis, which waits its turn in the compute queue. Lights that have a
 /// current analysis are skipped by it.
 #[cfg(feature = "render")]
-fn analyze<'e>(
+fn analyze(
     ctx: &ServiceContext,
     sets: &BTreeMap<i64, String>,
     cancel: &AtomicBool,
     steps: &Steps<'_>,
     place: &Path,
     errors: &mut Vec<String>,
-    not_done: &mut Vec<&'e str>,
-) -> Result<()> {
+) -> Result<Analyzed> {
     use crate::api::analysis::{analyze_frame_set, cancel_analysis};
     use crate::api::ApiError;
     use std::sync::mpsc::{channel, RecvTimeoutError};
 
+    let mut analyzed = 0;
+    let cancelled = |analyzed: usize| Ok(if analyzed > 0 { Analyzed::InPart } else { Analyzed::Nothing });
     for (&set_id, name) in sets {
         if cancel.load(Ordering::SeqCst) {
-            not_done.push("analyzing the lights");
-            break;
+            return cancelled(analyzed);
         }
         steps.tell(0, 0, &format!("Analyzing {name}"));
         let relay = steps.relay("analysis-progress", "analysis-complete", &format!("Analyzing {name}: "));
@@ -272,13 +292,13 @@ fn analyze<'e>(
         });
         match result {
             Ok(r) => {
+                analyzed += r.analyzed;
                 if r.failed > 0 {
                     let first = r.errors.first().map(|e| by_name(e)).unwrap_or_default();
                     errors.push(format!("{} of {name} could not be analyzed. {first}", lights_text(r.failed)));
                 }
                 if r.cancelled && cancel.load(Ordering::SeqCst) {
-                    not_done.push("analyzing the lights");
-                    break;
+                    return cancelled(analyzed);
                 }
                 if r.cancelled {
                     errors.push(format!("The analysis of {name} was cancelled."));
@@ -295,15 +315,19 @@ fn analyze<'e>(
         }
         fault!(SetAnalyzed, place)?;
     }
-    Ok(())
+    Ok(Analyzed::ToTheEnd)
 }
 
-/// An error line of the analysis, `path: path: reason`, with the file's name in place of its path.
+/// An error line of the analysis, `path: path: reason`, with the file's name in place of its path. A file that ends
+/// before its pixels do is said in plain words; the analysis has logged the technical text.
 #[cfg(feature = "render")]
 fn by_name(line: &str) -> String {
     let Some((path, mut reason)) = line.split_once(": ") else { return line.to_string() };
     while let Some(rest) = reason.strip_prefix(path).and_then(|r| r.strip_prefix(": ")) {
         reason = rest;
+    }
+    if reason.ends_with("failed to fill whole buffer") {
+        reason = "the file is incomplete or damaged";
     }
     format!("{}: {reason}", path.rsplit(['/', '\\']).next().unwrap_or(path))
 }
@@ -314,16 +338,15 @@ fn lights_text(n: usize) -> String {
 }
 
 #[cfg(not(feature = "render"))]
-fn analyze<'e>(
+fn analyze(
     _: &ServiceContext,
     _: &BTreeMap<i64, String>,
     _: &AtomicBool,
     _: &Steps<'_>,
     _: &Path,
     errors: &mut Vec<String>,
-    _: &mut Vec<&'e str>,
-) -> Result<()> {
+) -> Result<Analyzed> {
     tracing::warn!("import cannot analyze lights in this build");
     errors.push("The lights were not analyzed: this version of Athenaeum cannot do that.".into());
-    Ok(())
+    Ok(Analyzed::ToTheEnd)
 }
