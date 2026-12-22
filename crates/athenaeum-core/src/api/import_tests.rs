@@ -394,7 +394,7 @@ fn options_are_kept_for_the_next_import() {
 
 /// A host that may only see `roots`.
 fn only(roots: &[&Path]) -> PathPolicy {
-    PathPolicy::AllowedRoots(roots.iter().map(|r| r.canonicalize().unwrap()).collect())
+    PathPolicy::AllowedRoots(roots.iter().map(|r| crate::test_support::canonical_path(r)).collect())
 }
 
 fn forbidden<T: std::fmt::Debug>(what: &str, answer: Result<T, ApiError>) {
