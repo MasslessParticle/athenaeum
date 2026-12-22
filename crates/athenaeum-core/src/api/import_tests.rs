@@ -437,6 +437,53 @@ fn a_path_outside_the_allowed_roots_is_refused() {
     set_import_options(&app.ctx, &both, Some(id), &below_card).unwrap();
 }
 
+/// The second folder is saved with the run, checked wherever the run is used, and gets its copies by the commands; an
+/// ended run gets the ones it lacks.
+#[test]
+fn the_second_folder_goes_through_all_commands() {
+    let app = App::new(3);
+    let (ctx, sent) = (&app.ctx, || app.sent.clone());
+    let (card, library, second) = (&app.b.card, &app.b.library, &app.b.second);
+    std::fs::create_dir(second).unwrap();
+    let both = app.b.options();
+    assert!(both.second_copy_path.is_some());
+    let (allowed, no_second) = (only(&[card, library, second]), only(&[card, library]));
+
+    forbidden("saved", set_import_options(ctx, &no_second, None, &both));
+    set_import_options(ctx, &allowed, None, &both).unwrap();
+    assert_eq!(get_import_options(ctx).unwrap(), both);
+    forbidden("second folder from the options", app.try_scan(&no_second, card, Some(library)));
+    let id = app.try_scan(&allowed, card, Some(library)).unwrap().id;
+    assert_eq!(app.end(), (id, ImportRunStatus::Ready));
+    let run = app.listed(id);
+    assert_eq!((&run.second_copy_path, &run.options.second_copy_path), (&both.second_copy_path, &both.second_copy_path));
+    forbidden("options", set_import_options(ctx, &no_second, Some(id), &both));
+    forbidden("start", start_import(ctx, sent(), &no_second, id));
+
+    // Cancelled at its second copies.
+    let (seen, go) = app.hold(|p| p["place"] == "second" && p["current"] == 1);
+    start_import(ctx, sent(), &allowed, id).unwrap();
+    seen.recv_timeout(Duration::from_secs(60)).unwrap();
+    app.cancel(id).unwrap();
+    go.send(()).unwrap();
+    assert_eq!(app.end(), (id, ImportRunStatus::Cancelled));
+    app.unhook();
+    let c = app.listed(id).counts;
+    assert_eq!((c.copied, c.to_catalog, c.second_copied + c.second_to_copy), (3, 0, 3));
+    assert!(c.second_to_copy > 0);
+
+    assert!(matches!(app.resume(id, false), Err(ApiError::Conflict(_))), "ended, and nobody asked for more");
+    forbidden("resume", resume_import(ctx, sent(), &no_second, id, true));
+    assert_eq!(resume_import(ctx, sent(), &allowed, id, true).unwrap().status, ImportRunStatus::Copying);
+    assert_eq!(app.end(), (id, ImportRunStatus::Done));
+    assert!(app.listed(id).summary.unwrap().all_verified);
+    for n in 1..=3 {
+        let copy = below(second, &format!("Lights/M31/2026-12-12/Ha/L_{n:03}.fits"));
+        assert!(app.copied(n) && std::fs::read(copy).unwrap() == light("M31", n));
+    }
+    assert!(matches!(app.resume(id, true), Err(ApiError::Conflict(_))), "nothing is missing");
+}
+
 /// The allowed roots changed after the run was made.
 #[test]
 fn a_stored_run_is_checked_again() {

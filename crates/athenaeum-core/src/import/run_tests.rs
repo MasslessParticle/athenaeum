@@ -535,7 +535,11 @@ enum Death {
     Cataloging(usize),
 }
 
-const DEATHS: [Death; 10] = [
+const DEATHS: [Death; 13] = [
+    // The night has 47 frames: in the second copies.
+    Death::At(Point::BetweenFiles, 47 + 5),
+    Death::At(Point::LibraryDone, 1),
+    Death::At(Point::SecondDone, 1),
     Death::Cataloging(1),
     Death::Cataloging(2),
     Death::Cataloging(3),
@@ -590,7 +594,8 @@ fn a_run_killed_after_its_copy_ends_the_same() {
         for (nth, death) in DEATHS.iter().enumerate() {
             scope.spawn(move || {
                 let when = format!("killed at {death:?}");
-                let b = Bench::new();
+                // The catalog below is compared with that of an import without second copies.
+                let b = Bench::new().with_second();
                 // A set to join, so that every part has work.
                 put(&b.library, "old/M31_old.fits", &light_at(M31, "Ha", "2026-11-20T05:00:00"));
                 b.catalog(&b.library);
@@ -1318,4 +1323,118 @@ fn a_retry_follows_up_only_what_is_new() {
     let members = members(&b.db.conn());
     assert_eq!(members.len(), 4, "{members:?}");
     assert!(members.iter().all(|m| m.0 == "M42"));
+}
+
+// ---- 8: with a second copy ----
+
+/// Runs a run whose second drive is pulled at its fifth second copy; the drive's folder is then at the returned path.
+fn import_and_pull(b: &Bench, ctx: &ServiceContext, id: i64) -> PathBuf {
+    let (library, second, away) = (b.library.clone(), b.second.clone(), b.base().join("unplugged"));
+    let (to, mut files) = (away.clone(), 0);
+    let _hook = fault::install(move |p, path| {
+        files += usize::from(p == Point::BetweenFiles && path.starts_with(&library));
+        if p == Point::BetweenFiles && files == 5 && second.exists() { std::fs::rename(&second, &to) } else { Ok(()) }
+    });
+    assert_eq!(import(b, ctx, id), ImportRunStatus::Interrupted);
+    away
+}
+
+/// The night is in the catalog all the same, once, and what the user does with it before the drive is back stays.
+#[test]
+fn a_lost_second_drive_delays_neither_the_catalog_nor_the_follow_up() {
+    let b = Bench::new().with_second();
+    let ctx = ctx_of(&b);
+    // No darks: the summary has something to say about the calibration.
+    put_lights(&b.card);
+    put_flats(&b.card);
+    let id = reviewed(&b);
+    let away = import_and_pull(&b, &ctx, id);
+    let run = stored(&b, id);
+    assert!(run.error.unwrap().starts_with("The library is complete; second copies are missing."));
+    assert_eq!((run.counts.to_copy, run.counts.to_catalog, run.counts.second_copied), (0, 0, 4));
+    let usual = Usual::new(&b);
+    usual.scan();
+    usual.generate_and_match();
+    assert_same(&b.db.conn(), &conn(&usual.ctx), "without the second drive");
+
+    // A file moved in the app, a set the user deleted, a value corrected.
+    let from = below(&b.library, b.items(id)["n1/flats/F_L_2.fits"].dest_rel.as_deref().unwrap());
+    let to = b.library.join("moved.fits");
+    let file = b.file_id(&from);
+    std::fs::rename(&from, &to).unwrap();
+    let c = b.db.conn();
+    c.execute("UPDATE files SET path = ?1, filename = 'moved.fits' WHERE id = ?2", (to.to_str().unwrap(), file)).unwrap();
+    c.execute("DELETE FROM frames_set WHERE name = 'M42'", []).unwrap();
+    c.execute("UPDATE frames SET filter = 'mine', override = 1 WHERE file_id = ?1", [file]).unwrap();
+    let theirs = picture(&c);
+
+    std::fs::rename(&away, &b.second).unwrap();
+    let drawer = b.base().join("card in a drawer");
+    std::fs::rename(&b.card, &drawer).unwrap();
+    let hook = fault::install(|p, _| {
+        let later = [Point::ListScanned, Point::CatalogStored, Point::Joined, Point::Grouped, Point::SetMatched];
+        assert!(!later.contains(&p), "{p:?} was done again");
+        Ok(())
+    });
+    assert_eq!(resume(&b, &ctx, id), ImportRunStatus::Done);
+    drop(hook);
+    std::fs::rename(&drawer, &b.card).unwrap();
+    assert!(picture(&b.db.conn()) == theirs, "the resume touched the catalog");
+    let before = run.summary.unwrap();
+    let s = summary(&b, id);
+    assert!(s.all_verified && s.second_copied == 34 && !s.lights_without_calibration.is_empty(), "{s:?}");
+    let expected = ImportSummary { second_copied: 34, all_verified: true, ..before };
+    assert_eq!(s, expected);
+    for (rel, i) in b.items(id) {
+        let copy = below(&b.second, i.second_rel.as_deref().or(i.dest_rel.as_deref()).unwrap());
+        assert!(std::fs::read(copy).unwrap() == std::fs::read(&i.source_path).unwrap(), "{rel}");
+    }
+}
+
+/// Cancelled at a second copy: the library's files are cataloged and grouped, and the rest can be made from history.
+#[test]
+fn a_cancel_during_the_second_copies_catalogs_everything() {
+    let b = Bench::new().with_second();
+    let ctx = ctx_of(&b);
+    put_lights(&b.card);
+    let id = reviewed(&b);
+    let (path, library, mut files) = (b.db.path().to_path_buf(), b.library.clone(), 0);
+    let hook = fault::install(move |p, at| {
+        files += usize::from(p == Point::BetweenFiles && at.starts_with(&library));
+        if p == Point::BetweenFiles && files == 3 {
+            active::cancel(&path, id);
+        }
+        Ok(())
+    });
+    assert_eq!(import(&b, &ctx, id), ImportRunStatus::Cancelled);
+    drop(hook);
+    let n = b.items(id).len();
+    let c = stored(&b, id).counts;
+    assert_eq!((c.copied, c.to_catalog, c.second_copied + c.second_to_copy), (n as i64, 0, n as i64));
+    assert!(c.second_to_copy > 0 && !summary(&b, id).all_verified);
+    assert_eq!(members(&b.db.conn()).len(), n);
+    let theirs = picture(&b.db.conn());
+    run::resume(&b.db.conn(), id, true).unwrap();
+    assert_eq!(go_with(&b, &ctx, id, &NullEmitter), ImportRunStatus::Done);
+    assert_done(&b, id, "from history");
+    assert!(picture(&b.db.conn()) == theirs);
+}
+
+/// An interrupted run is ended instead of resumed: nothing is cataloged twice.
+#[test]
+fn a_run_can_be_ended_without_its_second_copies() {
+    let b = Bench::new().with_second();
+    let ctx = ctx_of(&b);
+    put_lights(&b.card);
+    let id = reviewed(&b);
+    import_and_pull(&b, &ctx, id);
+    let theirs = picture(&b.db.conn());
+    let before = summary(&b, id);
+    run::abandon(&b.db.conn(), id).unwrap();
+    let worker = active::claim_run(b.db.path(), id).unwrap();
+    active::cancel(b.db.path(), id);
+    assert_eq!(run::run_to_end(&ctx, &worker, id, &NullEmitter).unwrap(), ImportRunStatus::Cancelled);
+    assert_eq!(summary(&b, id), before);
+    assert_eq!(stored(&b, id).counts.second_to_copy, 12);
+    assert!(picture(&b.db.conn()) == theirs);
 }

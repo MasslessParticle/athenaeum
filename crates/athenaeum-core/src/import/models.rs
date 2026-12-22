@@ -130,6 +130,14 @@ text_enum! {
 }
 
 text_enum! {
+    /// Which copies a `copying` run is making: first all of the library's, then the second ones.
+    ImportPlace {
+        Library => "library",
+        Second => "second",
+    }
+}
+
+text_enum! {
     ImportMissingCalibration {
         Flat => "flat",
         Dark => "dark",
@@ -204,6 +212,14 @@ pub struct ImportCounts {
     pub needs_review: i64,
     pub copied: i64,
     pub failed: i64,
+    /// Ticked files whose library copy a run that goes on still makes. Neither failed ones nor those a cancel left.
+    pub to_copy: i64,
+    pub second_copied: i64,
+    pub second_failed: i64,
+    /// Files in the library whose second copy is still to be made; 0 without a folder for them.
+    pub second_to_copy: i64,
+    /// Files in the library that are still to be cataloged and followed up. 0 = nothing but second copies is left.
+    pub to_catalog: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -302,9 +318,15 @@ pub struct ImportItem {
     pub selected: bool,
     pub dest_rel: Option<String>,
     pub copy_status: ImportCopyStatus,
+    /// The run was cancelled before this file was copied: going on with the run leaves it out.
+    #[serde(skip)]
+    pub given_up: bool,
     #[serde(skip)]
     pub full_hash: Option<String>,
     pub second_status: Option<ImportSecondStatus>,
+    /// Where the second copy is below its folder; `None` = where the library has the file (`dest_rel`).
+    #[serde(skip)]
+    pub second_rel: Option<String>,
     pub file_id: Option<i64>,
     pub error: Option<String>,
     pub second_error: Option<String>,
@@ -326,6 +348,11 @@ impl ImportItem {
 
     pub fn effective_instrume(&self) -> Option<&str> {
         self.edit_instrume.as_deref().or(self.instrume.as_deref())
+    }
+
+    /// Its copy reached its real name in the library.
+    pub fn is_copied(&self) -> bool {
+        matches!(self.copy_status, ImportCopyStatus::Placed | ImportCopyStatus::Cataloged)
     }
 
     /// Waiting in "Needs review".
@@ -397,6 +424,8 @@ pub struct ImportPlanPage {
     pub space: ImportSpace,
     /// Why Import cannot start; empty when it can.
     pub blockers: Vec<String>,
+    /// Those of `blockers` that are gone when the import makes no second copy.
+    pub second_blockers: Vec<String>,
     pub items: Vec<ImportItem>,
     pub items_total: i64,
 }
@@ -423,7 +452,7 @@ pub struct ImportEdit {
 }
 
 /// `import-progress`, at most about ten a second. Files and bytes count the whole run, what an earlier start of it
-/// copied included.
+/// copied included. While `copying`, the files are those of `place`, and the bytes those of both copies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportProgressEvent {
@@ -434,6 +463,10 @@ pub struct ImportProgressEvent {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub step: Option<ImportScanStep>,
+    /// Which copies are being made; `null` in the other phases.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub place: Option<ImportPlace>,
     /// Files done, failed ones included.
     pub current: i64,
     /// 0 while the source is listed: not known yet.

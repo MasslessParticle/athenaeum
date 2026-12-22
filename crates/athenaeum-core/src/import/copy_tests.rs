@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 /// A light of about ten buffers, so that a copy has a middle; the bytes differ per `seq`.
-fn frame(object: &str, seq: u32) -> Vec<u8> {
+pub(super) fn frame(object: &str, seq: u32) -> Vec<u8> {
     let mut out = light(object, seq);
     let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ u64::from(seq + 1);
     while out.len() < 230 * 2880 {
@@ -26,10 +26,10 @@ fn frame(object: &str, seq: u32) -> Vec<u8> {
     out
 }
 
-const FOLDER: &str = "Lights/M31/2026-12-12/Ha";
+pub(super) const FOLDER: &str = "Lights/M31/2026-12-12/Ha";
 
 /// Four lights, two of them with one name in two spellings, and a bias.
-fn load(b: &Bench) {
+pub(super) fn load(b: &Bench) {
     put(&b.card, "a/L_001.fits", &frame("M31", 1));
     put(&b.card, "a/L_002.fits", &frame("M31", 2));
     put(&b.card, "b/l_001.FITS", &frame("M31", 3));
@@ -37,44 +37,48 @@ fn load(b: &Bench) {
     put(&b.card, "bias/B_1.fits", &bias(1));
 }
 
-fn go_on(b: &Bench, id: i64) -> ImportRunStatus {
+pub(super) fn go_on(b: &Bench, id: i64) -> ImportRunStatus {
     run::run(&b.db.conn(), id, &AtomicBool::new(false), &mut |_| {}).unwrap()
 }
 
-fn copy(b: &Bench, id: i64) -> ImportRunStatus {
+pub(super) fn copy(b: &Bench, id: i64) -> ImportRunStatus {
     run::start(&b.db.conn(), id).unwrap();
     go_on(b, id)
 }
 
-fn resume(b: &Bench, id: i64) -> ImportRunStatus {
+pub(super) fn resume(b: &Bench, id: i64) -> ImportRunStatus {
     run::resume(&b.db.conn(), id, false).unwrap();
     go_on(b, id)
 }
 
-fn stored(b: &Bench, id: i64) -> ImportRun {
+pub(super) fn stored(b: &Bench, id: i64) -> ImportRun {
     db::get_run(&b.db.conn(), id, &Default::default()).unwrap().unwrap()
 }
 
-/// Files of the library by path relative to it.
 fn library(b: &Bench) -> BTreeMap<String, Vec<u8>> {
-    snapshot(&b.library)
+    files_of(&b.library)
+}
+
+/// Files of a folder by path relative to it.
+pub(super) fn files_of(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    snapshot(root)
         .into_iter()
         .filter_map(|(path, seen)| {
-            let rel = path.strip_prefix(&b.library).unwrap().to_string_lossy().replace('\\', "/");
+            let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             Some((rel, seen.bytes?))
         })
         .collect()
 }
 
 /// Whatever carries a frame's extension is a whole original.
-fn assert_no_half_file(card: &[Vec<u8>], files: &BTreeMap<String, Vec<u8>>, when: &str) {
+pub(super) fn assert_no_half_file(card: &[Vec<u8>], files: &BTreeMap<String, Vec<u8>>, when: &str) {
     for (rel, bytes) in files.iter().filter(|(rel, _)| !rel.ends_with(".athimport")) {
         assert!(card.contains(bytes), "{when}: {rel} is no copy of anything on the card");
     }
 }
 
 /// Every ticked file is in the library under the name its item says, byte for byte and with its time; nothing else is.
-fn assert_complete(b: &Bench, id: i64, when: &str) {
+pub(super) fn assert_complete(b: &Bench, id: i64, when: &str) {
     let items = b.items(id);
     let files = library(b);
     for (rel, item) in &items {
@@ -95,7 +99,7 @@ fn assert_complete(b: &Bench, id: i64, when: &str) {
 }
 
 /// Do something at the `nth` time a point is reached.
-fn at(point: Point, nth: usize, mut act: impl FnMut(&Path) -> io::Result<()> + 'static) -> fault::Installed {
+pub(super) fn at(point: Point, nth: usize, mut act: impl FnMut(&Path) -> io::Result<()> + 'static) -> fault::Installed {
     let mut hits = 0;
     fault::install(move |p, path| {
         if p == point {
@@ -179,7 +183,7 @@ const KILL_NO_LINKS: &str = "ATHENAEUM_IMPORT_TEST_NO_LINKS";
 const SURVIVED: i32 = 77;
 
 /// Every stage, and the time it is reached that falls into the second file or later.
-const STAGES: [(Point, usize); 11] = [
+pub(super) const STAGES: [(Point, usize); 11] = [
     (Point::TempCreated, 2),
     (Point::TempWrite, 18),
     (Point::SourceRead, 9),
@@ -462,7 +466,7 @@ fn a_resume_looks_for_the_files_it_placed() {
 
 // ---- damage ----
 
-fn flip_a_byte(path: &Path) -> io::Result<()> {
+pub(super) fn flip_a_byte(path: &Path) -> io::Result<()> {
     use std::io::{Seek, Write};
     let byte = std::fs::read(path)?[300_000];
     let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
@@ -744,7 +748,7 @@ fn a_read_only_card_is_copied_and_its_copies_are_ordinary_files() {
 // ---- room ----
 
 /// Pretend the drive has this much free.
-fn with_free<T>(free: Option<i64>, act: impl FnOnce() -> T) -> T {
+pub(super) fn with_free<T>(free: Option<i64>, act: impl FnOnce() -> T) -> T {
     plan::tests::FREE.with(|f| f.set(Some(free)));
     let out = act();
     plan::tests::FREE.with(|f| f.set(None));

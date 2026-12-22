@@ -525,6 +525,7 @@ pub fn generated_files() -> Vec<(&'static str, String)> {
             crate::import::models::ImportReviewReason,
             crate::import::models::ImportSection,
             crate::import::models::ImportScanStep,
+            crate::import::models::ImportPlace,
             crate::import::models::ImportMissingCalibration,
             crate::import::models::ImportTemplates,
             crate::import::models::ImportFollowUp,

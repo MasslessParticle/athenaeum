@@ -94,6 +94,8 @@ pub(crate) const ASI: (&str, &str) = ("INSTRUME", "'ASI2600MM'");
 pub(crate) struct Bench {
     pub card: PathBuf,
     pub library: PathBuf,
+    /// Not there unless a test makes it ([`Bench::with_second`]).
+    pub second: PathBuf,
     pub db: Database,
     watched: RefCell<Option<BTreeMap<PathBuf, Seen>>>,
     /// Last: the catalog is closed before its folder goes.
@@ -112,13 +114,26 @@ impl Bench {
             std::fs::create_dir(dir).unwrap();
         }
         let db = open(base.join("catalog").join("catalog.db"));
-        Self { card, library, db, watched: RefCell::new(None), _tmp: Some(tmp) }
+        Self { card, library, second: base.join("second drive"), db, watched: RefCell::new(None), _tmp: Some(tmp) }
     }
 
     /// The bench of another process, which owns the folders and watches the card.
     pub fn of(base: &Path) -> Self {
         let db = Database::new(base.join("catalog").join("catalog.db")).unwrap();
-        Self { card: base.join("card"), library: base.join("library"), db, watched: RefCell::new(None), _tmp: None }
+        Self {
+            card: base.join("card"),
+            library: base.join("library"),
+            second: base.join("second drive"),
+            db,
+            watched: RefCell::new(None),
+            _tmp: None,
+        }
+    }
+
+    /// With the folder for second copies, which every scan from here on is given.
+    pub fn with_second(self) -> Self {
+        std::fs::create_dir(&self.second).unwrap();
+        self
     }
 
     pub fn base(&self) -> &Path {
@@ -156,6 +171,7 @@ impl Bench {
     pub fn options(&self) -> ImportOptions {
         ImportOptions {
             library_path: Some(self.library.to_string_lossy().into_owned()),
+            second_copy_path: self.second.is_dir().then(|| self.second.to_string_lossy().into_owned()),
             time_zone: Some(PACIFIC.into()),
             ..Default::default()
         }

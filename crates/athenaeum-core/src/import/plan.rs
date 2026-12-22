@@ -226,16 +226,19 @@ pub(super) fn begin_copy(conn: &Connection, run_id: i64) -> Result<(), ApiError>
     Ok(())
 }
 
-/// Take a run that stopped part-way back to copying; with `retry_failed`, also a finished one with failed files. Its
-/// plan stays the one it started with. The caller has made sure that no worker is on the run.
+/// Take a run that stopped part-way back to copying; with `retry_failed`, also an ended one with failed files or without
+/// all of its second copies. Its plan stays the one it started with. The caller has made sure that no worker is on the
+/// run.
 pub(super) fn resume_copy(conn: &Connection, run_id: i64, retry_failed: bool) -> Result<(), ApiError> {
     use ImportRunStatus::*;
     let _planning = planning();
     let stored = db::stored_status(conn, run_id)?.ok_or_else(|| no_such_import(run_id))?;
-    let failed = db::counts(conn, run_id)?.failed;
+    let counts = db::counts(conn, run_id)?;
+    let lacks_second = counts.second_failed + counts.second_to_copy > 0;
     match stored {
         Interrupted | Copying | Cataloging | FollowingUp => {}
-        Done | Failed if retry_failed && failed > 0 => {}
+        Done | Failed if retry_failed && (counts.failed > 0 || lacks_second) => {}
+        Cancelled if retry_failed && lacks_second => {}
         Scanning => {
             return Err(ApiError::Conflict("The source was not read to its end. Read it again.".into()));
         }
@@ -243,23 +246,47 @@ pub(super) fn resume_copy(conn: &Connection, run_id: i64, retry_failed: bool) ->
         Done | Cancelled | Failed => return Err(ApiError::Conflict("This import has ended".into())),
     }
     let tx = SavepointGuard::new(conn, "import_resume")?;
-    if retry_failed {
-        db::retry_failed(conn, run_id)?;
-    }
+    let run = db::get_run(conn, run_id, &HashSet::new())?.ok_or_else(|| no_such_import(run_id))?;
     // With every file copied neither the card nor free space is needed any more.
     if db::count_uncopied(conn, run_id)? > 0 {
-        refuse_blocked(conn, run_id)?;
+        refuse(run_id, blocked(conn, &run)?.library)?;
+    }
+    if retry_failed {
+        db::retry_failed_second(conn, run_id)?;
+        let retry = SavepointGuard::new(conn, "import_retry")?;
+        if db::retry_failed(conn, run_id)? > 0 {
+            let reasons = blocked(conn, &run)?.library;
+            if reasons.is_empty() {
+                retry.commit()?;
+            } else if lacks_second {
+                // Second copies do not need the card; its failed files stay failed.
+                tracing::warn!(run_id, reasons = %reasons.join(" "), "failed import files are not tried again");
+            } else {
+                refuse(run_id, reasons)?;
+            }
+        }
+    }
+    // Missing second copies never keep the rest from going on; where nothing else is left, they are what it is about.
+    if lacks_second && !db::needs_library(conn, run_id)? {
+        refuse(run_id, blocked(conn, &run)?.second)?;
     }
     db::begin_copying(conn, run_id, &[stored])?;
     tx.commit()?;
     Ok(())
 }
 
+/// What keeps a run from copying now, with the space its remaining files need.
+fn blocked(conn: &Connection, run: &ImportRun) -> Result<Blockers, ApiError> {
+    let (library, second) = roots(run);
+    start_blockers(conn, run, &space(&db::selected_destinations(conn, run.id)?, library, second))
+}
+
 fn refuse_blocked(conn: &Connection, run_id: i64) -> Result<(), ApiError> {
     let run = db::get_run(conn, run_id, &HashSet::new())?.ok_or_else(|| no_such_import(run_id))?;
-    let (library, second) = roots(&run);
-    let space = space(&db::selected_destinations(conn, run_id)?, library, second);
-    let blockers = start_blockers(conn, &run, &space)?;
+    refuse(run_id, blocked(conn, &run)?.all())
+}
+
+fn refuse(run_id: i64, blockers: Vec<String>) -> Result<(), ApiError> {
     if blockers.is_empty() {
         return Ok(());
     }
@@ -587,7 +614,9 @@ pub fn page(
     let folders = folder_tree(&destinations, library);
     let space = space(&destinations, library, second);
     let blockers = blockers(conn, &run, &space)?;
-    Ok(ImportPlanPage { groups: db::groups(conn, run_id)?, run, folders, space, blockers, items, items_total })
+    let second_blockers = blockers.second.clone();
+    let blockers = blockers.all();
+    Ok(ImportPlanPage { groups: db::groups(conn, run_id)?, run, folders, space, blockers, second_blockers, items, items_total })
 }
 
 fn split_dest(dest_rel: &str) -> (&str, &str) {
@@ -612,22 +641,25 @@ fn folder_tree(destinations: &[db::Destination], library: Option<&Path>) -> Vec<
         .collect()
 }
 
-/// Bytes still to be written below `root`. A destination that exists on disk is one the plan found to hold the same
-/// bytes; it is adopted, not written.
-fn bytes_to_write<'d>(root: &Path, destinations: impl Iterator<Item = &'d db::Destination>) -> i64 {
+/// Bytes still to be written below `root`, of files as `(path below it, size)`. A file of that name and size is taken for
+/// the same one, which is adopted, not written.
+fn bytes_to_write<'d>(root: &Path, files: impl Iterator<Item = (&'d str, i64)>) -> i64 {
     let mut listings: HashMap<&str, Listing> = HashMap::new();
-    destinations
-        .filter(|d| {
-            let (folder, name) = split_dest(&d.dest_rel);
+    files
+        .filter(|(rel, size)| {
+            let (folder, name) = split_dest(rel);
             let listing = listings.entry(folder).or_insert_with(|| {
                 list_folder(&root.join(folder)).unwrap_or_else(|e| {
                     tracing::warn!(path = %root.join(folder).display(), error = %e, "library folder could not be listed");
                     Listing::new()
                 })
             });
-            !listing.contains_key(&fold(name))
+            let same_size = |e: &DiskEntry| {
+                !e.is_dir && std::fs::metadata(root.join(folder).join(&e.name)).is_ok_and(|m| m.len() as i64 == *size)
+            };
+            !listing.get(&fold(name)).is_some_and(|there| there.iter().any(same_size))
         })
-        .map(|d| d.size)
+        .map(|(_, size)| size)
         .sum()
 }
 
@@ -638,12 +670,14 @@ fn with_margin(bytes: i64) -> i64 {
 
 fn space(destinations: &[db::Destination], library: Option<&Path>, second: Option<&Path>) -> ImportSpace {
     let library_bytes = match library {
-        Some(l) => bytes_to_write(l, destinations.iter().filter(|d| !d.copied)),
+        Some(l) => bytes_to_write(l, destinations.iter().filter(|d| !d.copied).map(|d| (d.dest_rel.as_str(), d.size))),
         None => destinations.iter().filter(|d| !d.copied).map(|d| d.size).sum(),
     };
     let required = with_margin(library_bytes);
     let free = library.and_then(free_at);
-    let second_required = second.map(|s| with_margin(bytes_to_write(s, destinations.iter().filter(|d| !d.second_copied))));
+    let without = || destinations.iter().filter(|d| !d.second_copied);
+    let second_required =
+        second.map(|s| with_margin(bytes_to_write(s, without().map(|d| (d.second_rel.as_str(), d.size)))));
     let second_free = second.and_then(free_at);
     ImportSpace {
         required_bytes: required,
@@ -741,15 +775,30 @@ fn overlap(a: &Path, b: &Path) -> bool {
 }
 
 /// Why Import cannot start, in the user's words. Empty for a run that is past its review.
-fn blockers(conn: &Connection, run: &ImportRun, space: &ImportSpace) -> Result<Vec<String>, ApiError> {
+fn blockers(conn: &Connection, run: &ImportRun, space: &ImportSpace) -> Result<Blockers, ApiError> {
     match run.status {
         ImportRunStatus::Ready => start_blockers(conn, run, space),
-        ImportRunStatus::Scanning => Ok(vec!["The source is still being read.".into()]),
-        _ => Ok(Vec::new()),
+        ImportRunStatus::Scanning => {
+            Ok(Blockers { library: vec!["The source is still being read.".into()], second: Vec::new() })
+        }
+        _ => Ok(Blockers::default()),
     }
 }
 
-fn start_blockers(conn: &Connection, run: &ImportRun, space: &ImportSpace) -> Result<Vec<String>, ApiError> {
+/// Reasons not to copy. Those of `second` are gone when no second copy is asked for.
+#[derive(Default)]
+struct Blockers {
+    library: Vec<String>,
+    second: Vec<String>,
+}
+
+impl Blockers {
+    fn all(self) -> Vec<String> {
+        self.library.into_iter().chain(self.second).collect()
+    }
+}
+
+fn start_blockers(conn: &Connection, run: &ImportRun, space: &ImportSpace) -> Result<Blockers, ApiError> {
     let mut out = Vec::new();
     let source = Path::new(&run.source_path);
     if !source.is_dir() {
@@ -762,20 +811,51 @@ fn start_blockers(conn: &Connection, run: &ImportRun, space: &ImportSpace) -> Re
         None => out.push("Choose a library folder.".into()),
         Some(library) => out.extend(library_blockers(conn, library, source)?),
     }
-    if let Some(second) = &run.options.second_copy_path {
-        let path = Path::new(second);
-        if !path.is_dir() {
-            out.push(format!("The folder for the second copy, {second}, is not there."));
-        }
-        if overlap(path, source) {
-            out.push("The second copy and the source cannot be inside each other.".into());
-        }
-        if run.options.library_path.as_deref().is_some_and(|l| overlap(path, Path::new(l))) {
-            out.push("The second copy and the library cannot be inside each other.".into());
-        }
-    }
+    let (library, second) = roots(run);
+    let mut for_second = match second {
+        Some(second) => second_blockers(conn, second, library, source)?,
+        None => Vec::new(),
+    };
     if !space.ok {
-        out.push(no_room(space));
+        let library_fits = space.free_bytes.is_none_or(|free| space.required_bytes <= free);
+        if library_fits { &mut for_second } else { &mut out }.push(no_room(space));
+    }
+    Ok(Blockers { library: out, second: for_second })
+}
+
+/// Why `second` cannot take the second copies, but for the space.
+pub(super) fn second_blockers(
+    conn: &Connection,
+    second: &Path,
+    library: Option<&Path>,
+    source: &Path,
+) -> Result<Vec<String>, ApiError> {
+    let mut out = Vec::new();
+    if !second.is_dir() {
+        out.push(format!("The folder for the second copy, {}, is not there.", second.display()));
+    }
+    if overlap(second, source) {
+        out.push("The second copy and the source cannot be inside each other.".into());
+    }
+    if library.is_some_and(|l| overlap(second, l)) {
+        // The library is, or becomes, a monitored folder: one sentence is enough.
+        out.push("The second copy and the library cannot be inside each other.".into());
+        return Ok(out);
+    }
+    let watched = crate::db::get_scan_roots(conn)?.into_iter().map(|r| r.path).chain(resolve_calibration_library_dir(conn)?);
+    for root in watched {
+        if is_within(second, Path::new(&root)) {
+            out.push(format!(
+                "The second copy cannot be inside {root}, which Athenaeum watches: every frame would be in the catalog twice."
+            ));
+        } else if is_within(Path::new(&root), second) {
+            out.push(format!(
+                "The folder for the second copy contains {root}, which Athenaeum watches. Choose a folder beside it."
+            ));
+        } else {
+            continue;
+        }
+        break;
     }
     Ok(out)
 }

@@ -17,6 +17,8 @@ export type ImportSection = "review" | "new" | "known";
 
 export type ImportScanStep = "listing" | "reading" | "comparing";
 
+export type ImportPlace = "library" | "second";
+
 export type ImportMissingCalibration = "flat" | "dark";
 
 export type ImportTemplates = { light: string, flat: string, darkFlat: string, dark: string, bias: string, master: string, };
@@ -31,7 +33,19 @@ timeZone: string | null, templates: ImportTemplates, followUp: ImportFollowUp, }
 
 export type ImportSourceError = { path: string, error: string, };
 
-export type ImportCounts = { found: number, selected: number, known: number, needsReview: number, copied: number, failed: number, };
+export type ImportCounts = { found: number, selected: number, known: number, needsReview: number, copied: number, failed: number, 
+/**
+ * Ticked files whose library copy a run that goes on still makes. Neither failed ones nor those a cancel left.
+ */
+toCopy: number, secondCopied: number, secondFailed: number, 
+/**
+ * Files in the library whose second copy is still to be made; 0 without a folder for them.
+ */
+secondToCopy: number, 
+/**
+ * Files in the library that are still to be cataloged and followed up. 0 = nothing but second copies is left.
+ */
+toCatalog: number, };
 
 export type ImportUncalibratedLights = { frameSetId: number, name: string, filter: string | null, lights: number, missing: Array<ImportMissingCalibration>, };
 
@@ -107,7 +121,11 @@ export type ImportPlanPage = { run: ImportRun, groups: Array<ImportGroup>, folde
 /**
  * Why Import cannot start; empty when it can.
  */
-blockers: Array<string>, items: Array<ImportItem>, itemsTotal: number, };
+blockers: Array<string>, 
+/**
+ * Those of `blockers` that are gone when the import makes no second copy.
+ */
+secondBlockers: Array<string>, items: Array<ImportItem>, itemsTotal: number, };
 
 export type ImportEdit = { selected?: boolean | null, frameType?: ImageType | null, target?: string | null, filter?: string | null, camera?: string | null, };
 
@@ -120,6 +138,10 @@ phase: ImportRunStatus,
  * What a `scanning` run is doing; `null` in the other phases.
  */
 step?: ImportScanStep | null, 
+/**
+ * Which copies are being made; `null` in the other phases.
+ */
+place?: ImportPlace | null, 
 /**
  * Files done, failed ones included.
  */

@@ -7,7 +7,7 @@ use crate::models::{FileFormat, ImageType};
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use rusqlite::{named_params, params, Connection, OptionalExtension, Row};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -70,26 +70,38 @@ pub fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             file_id INTEGER,
             error TEXT,
             second_error TEXT,
-            -- The follow-up of a run that ended took this frame in: a later retry of failed files leaves alone what the
-            -- user has done with it since.
+            -- The catalog and the follow-up of a run that ended are through with this file: a later retry of failed
+            -- files or second copies leaves alone what the user has done with it since.
             followed_up INTEGER NOT NULL DEFAULT 0,
+            -- NULL: where the library has the file.
+            second_rel TEXT,
+            -- The run was cancelled before this file was copied, and making its second copies later leaves it out.
+            given_up INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL,
             UNIQUE(run_id, source_path)
          );
-         CREATE INDEX IF NOT EXISTS idx_import_items_run_status ON import_items(run_id, copy_status);
          CREATE INDEX IF NOT EXISTS idx_import_items_fingerprint ON import_items(header_fingerprint);
          CREATE INDEX IF NOT EXISTS idx_import_items_full_hash ON import_items(full_hash);",
     )?;
-    // A catalog opened by a build between the tables and their first use.
-    let has_followed_up: bool = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('import_items') WHERE name = 'followed_up'",
-        [],
-        |r| r.get(0),
-    )?;
-    if !has_followed_up {
-        conn.execute("ALTER TABLE import_items ADD COLUMN followed_up INTEGER NOT NULL DEFAULT 0", [])?;
+    // A catalog opened by a build between the tables and these columns.
+    for (column, kind) in
+        [("followed_up", "INTEGER NOT NULL DEFAULT 0"), ("second_rel", "TEXT"), ("given_up", "INTEGER NOT NULL DEFAULT 0")]
+    {
+        let there: bool = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('import_items') WHERE name = ?1",
+            [column],
+            |r| r.get(0),
+        )?;
+        if !there {
+            conn.execute(&format!("ALTER TABLE import_items ADD COLUMN {column} {kind}"), [])?;
+        }
     }
-    Ok(())
+    // Holds every column `counts` reads: the list of past imports counts the items of all of them.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_import_items_counts ON import_items(run_id, copy_status, selected, known, reviewed,
+            review_reasons, second_status, given_up, followed_up);
+         DROP INDEX IF EXISTS idx_import_items_run_status;",
+    )
 }
 
 pub(crate) fn now() -> String {
@@ -98,6 +110,17 @@ pub(crate) fn now() -> String {
 
 /// An item whose copy reached its real name.
 const COPIED: &str = "copy_status IN ('placed', 'cataloged')";
+
+/// An item the library phase of a run that goes on still has to copy.
+const TO_COPY: &str = "selected = 1 AND given_up = 0 AND copy_status IN ('pending', 'copying', 'verified')";
+
+/// For an UPDATE that gives `dest_rel` the value of `param`: a second copy made under the old name keeps it.
+fn keep_second_rel(param: &str) -> String {
+    format!(
+        "second_rel = CASE WHEN second_status = 'placed' AND dest_rel IS NOT {param} THEN COALESCE(second_rel, dest_rel)
+            ELSE second_rel END"
+    )
+}
 
 /// `ImportItem::needs_review` and the sections, in SQL.
 const SECTION: &str = "CASE WHEN known != 'new' THEN 'known'
@@ -209,88 +232,116 @@ pub fn set_source_report(
     Ok(())
 }
 
+/// What [`counts_from_row`] reads, in its order.
+fn count_columns() -> String {
+    format!(
+        "COUNT(*), COALESCE(SUM(selected), 0), COALESCE(SUM(known != 'new'), 0),
+         COALESCE(SUM({SECTION} = 'review'), 0), COALESCE(SUM({COPIED}), 0),
+         COALESCE(SUM(copy_status = 'failed'), 0), COALESCE(SUM({TO_COPY}), 0),
+         COALESCE(SUM(second_status IS 'placed'), 0), COALESCE(SUM(second_status IS 'failed'), 0),
+         COALESCE(SUM({COPIED} AND second_status IS 'pending'), 0), COALESCE(SUM({COPIED} AND followed_up = 0), 0)"
+    )
+}
+
+fn counts_from_row(r: &Row<'_>) -> rusqlite::Result<ImportCounts> {
+    Ok(ImportCounts {
+        found: r.get(0)?,
+        selected: r.get(1)?,
+        known: r.get(2)?,
+        needs_review: r.get(3)?,
+        copied: r.get(4)?,
+        failed: r.get(5)?,
+        to_copy: r.get(6)?,
+        second_copied: r.get(7)?,
+        second_failed: r.get(8)?,
+        second_to_copy: r.get(9)?,
+        to_catalog: r.get(10)?,
+    })
+}
+
 pub fn counts(conn: &Connection, run_id: i64) -> Result<ImportCounts> {
-    Ok(conn.query_row(
-        &format!(
-            "SELECT COUNT(*), COALESCE(SUM(selected), 0), COALESCE(SUM(known != 'new'), 0),
-                    COALESCE(SUM({SECTION} = 'review'), 0), COALESCE(SUM({COPIED}), 0),
-                    COALESCE(SUM(copy_status = 'failed'), 0)
-             FROM import_items WHERE run_id = ?1"
-        ),
-        [run_id],
-        |r| {
-            Ok(ImportCounts {
-                found: r.get(0)?,
-                selected: r.get(1)?,
-                known: r.get(2)?,
-                needs_review: r.get(3)?,
-                copied: r.get(4)?,
-                failed: r.get(5)?,
-            })
-        },
-    )?)
+    let sql = format!("SELECT {} FROM import_items WHERE run_id = ?1", count_columns());
+    Ok(conn.query_row(&sql, [run_id], counts_from_row)?)
 }
 
 /// A run as the screen sees it. `running` holds the runs a worker is on: an active status without one reads as
 /// `interrupted`.
 pub fn get_run(conn: &Connection, run_id: i64, running: &HashSet<i64>) -> Result<Option<ImportRun>> {
-    let zone = night::computer_time_zone();
-    load_run(conn, run_id, running, zone)
-}
-
-/// Every run, newest first.
-pub fn list_runs(conn: &Connection, running: &HashSet<i64>) -> Result<Vec<ImportRun>> {
-    let ids = conn
-        .prepare("SELECT id FROM import_runs ORDER BY id DESC")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-    let zone = night::computer_time_zone();
-    ids.into_iter().filter_map(|id| load_run(conn, id, running, zone.clone()).transpose()).collect()
-}
-
-fn load_run(conn: &Connection, run_id: i64, running: &HashSet<i64>, zone: Option<String>) -> Result<Option<ImportRun>> {
-    type Raw = (ImportRun, String, Option<String>, String, String);
-    let raw: Option<Raw> = conn
-        .query_row(
-            "SELECT id, source_path, library_path, second_copy_path, status, error, created_at, started_at, finished_at,
-                    options, summary, other_files, source_errors
-             FROM import_runs WHERE id = ?1",
-            [run_id],
-            |r| {
-                let run = ImportRun {
-                    id: r.get(0)?,
-                    source_path: r.get(1)?,
-                    library_path: r.get(2)?,
-                    second_copy_path: r.get(3)?,
-                    options: ImportOptions::default(),
-                    status: r.get(4)?,
-                    error: r.get(5)?,
-                    summary: None,
-                    other_files: BTreeMap::new(),
-                    source_errors: Vec::new(),
-                    created_at: r.get(6)?,
-                    started_at: r.get(7)?,
-                    finished_at: r.get(8)?,
-                    computer_time_zone: zone,
-                    counts: ImportCounts::default(),
-                };
-                Ok((run, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?))
-            },
-        )
+    let stored = conn
+        .query_row(&format!("SELECT {RUN_COLUMNS} FROM import_runs WHERE id = ?1"), [run_id], stored_run)
         .optional()?;
-    let Some((mut run, options, summary, other_files, source_errors)) = raw else {
-        return Ok(None);
+    stored.map(|s| s.into_run(counts(conn, run_id)?, running, night::computer_time_zone())).transpose()
+}
+
+/// Every run, newest first. The items of all of them are counted in one pass.
+pub fn list_runs(conn: &Connection, running: &HashSet<i64>) -> Result<Vec<ImportRun>> {
+    let mut counts: HashMap<i64, ImportCounts> = conn
+        .prepare(&format!("SELECT {}, run_id FROM import_items GROUP BY run_id", count_columns()))?
+        .query_map([], |r| Ok((r.get("run_id")?, counts_from_row(r)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let zone = night::computer_time_zone();
+    let stored = conn
+        .prepare(&format!("SELECT {RUN_COLUMNS} FROM import_runs ORDER BY id DESC"))?
+        .query_map([], stored_run)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    stored
+        .into_iter()
+        .map(|s| {
+            let counts = counts.remove(&s.run.id).unwrap_or_default();
+            s.into_run(counts, running, zone.clone())
+        })
+        .collect()
+}
+
+const RUN_COLUMNS: &str = "id, source_path, library_path, second_copy_path, status, error, created_at, started_at,
+    finished_at, options, summary, other_files, source_errors";
+
+/// A row of `import_runs`, its JSON not decoded yet.
+struct StoredRun {
+    run: ImportRun,
+    options: String,
+    summary: Option<String>,
+    other_files: String,
+    source_errors: String,
+}
+
+fn stored_run(r: &Row<'_>) -> rusqlite::Result<StoredRun> {
+    let run = ImportRun {
+        id: r.get(0)?,
+        source_path: r.get(1)?,
+        library_path: r.get(2)?,
+        second_copy_path: r.get(3)?,
+        options: ImportOptions::default(),
+        status: r.get(4)?,
+        error: r.get(5)?,
+        summary: None,
+        other_files: BTreeMap::new(),
+        source_errors: Vec::new(),
+        created_at: r.get(6)?,
+        started_at: r.get(7)?,
+        finished_at: r.get(8)?,
+        computer_time_zone: None,
+        counts: ImportCounts::default(),
     };
-    let decode = |what: &'static str| move || format!("the stored {what} of import {run_id} does not decode");
-    run.options = serde_json::from_str(&options).with_context(decode("options"))?;
-    run.summary = summary.map(|s| serde_json::from_str(&s)).transpose().with_context(decode("summary"))?;
-    run.other_files = serde_json::from_str(&other_files).with_context(decode("file count"))?;
-    run.source_errors = serde_json::from_str(&source_errors).with_context(decode("error list"))?;
-    run.counts = counts(conn, run_id)?;
-    if run.status.is_active() && !running.contains(&run_id) {
-        run.status = ImportRunStatus::Interrupted;
+    Ok(StoredRun { run, options: r.get(9)?, summary: r.get(10)?, other_files: r.get(11)?, source_errors: r.get(12)? })
+}
+
+impl StoredRun {
+    fn into_run(self, counts: ImportCounts, running: &HashSet<i64>, zone: Option<String>) -> Result<ImportRun> {
+        let mut run = self.run;
+        let id = run.id;
+        let decode = |what: &'static str| move || format!("the stored {what} of import {id} does not decode");
+        run.options = serde_json::from_str(&self.options).with_context(decode("options"))?;
+        run.summary = self.summary.map(|s| serde_json::from_str(&s)).transpose().with_context(decode("summary"))?;
+        run.other_files = serde_json::from_str(&self.other_files).with_context(decode("file count"))?;
+        run.source_errors = serde_json::from_str(&self.source_errors).with_context(decode("error list"))?;
+        run.computer_time_zone = zone;
+        run.counts = counts;
+        if run.status.is_active() && !running.contains(&id) {
+            run.status = ImportRunStatus::Interrupted;
+        }
+        Ok(run)
     }
-    Ok(Some(run))
 }
 
 // ---- items ----
@@ -298,8 +349,8 @@ fn load_run(conn: &Connection, run_id: i64, running: &HashSet<i64>, zone: Option
 const ITEM_COLUMNS: &str = "id, source_path, rel_path, file_name, size, modified_at, format, header_fingerprint,
     sample_hash, image_type, object, filter, instrume, telescop, exptime, gain, offset, binning, ccd_temp, set_temp,
     date_obs, date_loc, night, edit_type, edit_object, edit_filter, edit_instrume, suggested_type, review_reasons,
-    reviewed, known, known_file_id, selected, dest_rel, copy_status, full_hash, second_status, file_id, error,
-    second_error";
+    reviewed, known, known_file_id, selected, dest_rel, copy_status, given_up, full_hash, second_status, second_rel,
+    file_id, error, second_error";
 
 fn type_text(t: Option<&ImageType>) -> Option<String> {
     t.map(|t| format!("{t:?}"))
@@ -360,8 +411,10 @@ fn item_from_row(r: &Row<'_>) -> rusqlite::Result<ImportItem> {
         selected: r.get("selected")?,
         dest_rel: r.get("dest_rel")?,
         copy_status: r.get("copy_status")?,
+        given_up: r.get("given_up")?,
         full_hash: r.get("full_hash")?,
         second_status: r.get("second_status")?,
+        second_rel: r.get("second_rel")?,
         file_id: r.get("file_id")?,
         error: r.get("error")?,
         second_error: r.get("second_error")?,
@@ -488,6 +541,7 @@ pub fn get_item(conn: &Connection, run_id: i64, item_id: i64) -> Result<Option<I
 
 /// The run is being copied from here on. `false` when its status is not one of `from` any more.
 pub fn begin_copying(conn: &Connection, run_id: i64, from: &[ImportRunStatus]) -> Result<bool> {
+    await_second_copies(conn, run_id)?;
     let from: Vec<&str> = from.iter().map(|s| s.as_str()).collect();
     let changed = conn.execute(
         "UPDATE import_runs SET status = 'copying', error = NULL, started_at = COALESCE(started_at, ?2), finished_at = NULL
@@ -495,6 +549,41 @@ pub fn begin_copying(conn: &Connection, run_id: i64, from: &[ImportRunStatus]) -
         params![run_id, now(), json_list(&from)],
     )?;
     Ok(changed == 1)
+}
+
+/// Every ticked file of a run with a folder for them is to get a second copy.
+fn await_second_copies(conn: &Connection, run_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET second_status = 'pending', updated_at = ?2
+         WHERE run_id = ?1 AND selected = 1 AND second_status IS NULL
+           AND EXISTS (SELECT 1 FROM import_runs r WHERE r.id = ?1 AND r.second_copy_path IS NOT NULL)",
+        params![run_id, now()],
+    )?;
+    Ok(())
+}
+
+/// The run was cancelled: what it has not copied it never will, not even when it is taken up again for its second copies.
+pub fn give_up_uncopied(conn: &Connection, run_id: i64) -> Result<()> {
+    conn.execute(
+        &format!("UPDATE import_items SET given_up = 1, updated_at = ?2 WHERE run_id = ?1 AND {TO_COPY}"),
+        params![run_id, now()],
+    )?;
+    Ok(())
+}
+
+fn any_item(conn: &Connection, run_id: i64, condition: &str) -> Result<bool> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM import_items WHERE run_id = ?1 AND {condition})");
+    Ok(conn.query_row(&sql, [run_id], |r| r.get(0))?)
+}
+
+pub fn has_given_up(conn: &Connection, run_id: i64) -> Result<bool> {
+    any_item(conn, run_id, "given_up = 1")
+}
+
+/// Files to copy into the library or to catalog. Without any, the run has no more business with its library folder than
+/// to read from it.
+pub fn needs_library(conn: &Connection, run_id: i64) -> Result<bool> {
+    any_item(conn, run_id, &format!("(({TO_COPY}) OR (copy_status = 'placed' AND followed_up = 0))"))
 }
 
 /// The run has stopped: `interrupted` (no finish time, it can go on) or one of the ends.
@@ -511,7 +600,7 @@ pub fn end_run(conn: &Connection, run_id: i64, status: ImportRunStatus, error: O
 pub fn count_uncopied(conn: &Connection, run_id: i64) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COUNT(*) FROM import_items
-         WHERE run_id = ?1 AND selected = 1 AND copy_status IN ('pending', 'copying')",
+         WHERE run_id = ?1 AND selected = 1 AND given_up = 0 AND copy_status IN ('pending', 'copying')",
         [run_id],
         |r| r.get(0),
     )?)
@@ -524,6 +613,57 @@ pub fn retry_failed(conn: &Connection, run_id: i64) -> Result<usize> {
          WHERE run_id = ?1 AND copy_status = 'failed'",
         params![run_id, now()],
     )?)
+}
+
+/// Give every failed second copy another chance.
+pub fn retry_failed_second(conn: &Connection, run_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET second_status = 'pending', second_error = NULL, updated_at = ?2
+         WHERE run_id = ?1 AND second_status = 'failed'",
+        params![run_id, now()],
+    )?;
+    Ok(())
+}
+
+/// The second copy is still to be made, or to be made again.
+pub fn set_second_pending(conn: &Connection, item_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET second_status = 'pending', second_error = NULL, updated_at = ?2 WHERE id = ?1",
+        params![item_id, now()],
+    )?;
+    Ok(())
+}
+
+/// The name the second copy asks for, stored before it is used like the library's ([`set_destination`]).
+pub fn set_second_destination(conn: &Connection, item_id: i64, rel: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET second_rel = NULLIF(?2, dest_rel), updated_at = ?3 WHERE id = ?1",
+        params![item_id, rel, now()],
+    )?;
+    Ok(())
+}
+
+/// The second folder holds the item's bytes at `rel`.
+pub fn set_second_placed(conn: &Connection, item_id: i64, rel: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET second_status = 'placed', second_rel = NULLIF(?2, dest_rel), second_error = NULL,
+            updated_at = ?3 WHERE id = ?1",
+        params![item_id, rel, now()],
+    )?;
+    Ok(())
+}
+
+pub fn set_second_failed(conn: &Connection, item_id: i64, error: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE import_items SET second_status = 'failed', second_error = ?2, updated_at = ?3 WHERE id = ?1",
+        params![item_id, error, now()],
+    )?;
+    Ok(())
+}
+
+/// Where the catalog has a file now: it may have been moved in the app since the import.
+pub fn catalog_path(conn: &Connection, file_id: i64) -> Result<Option<String>> {
+    Ok(conn.query_row("SELECT path FROM files WHERE id = ?1", [file_id], |r| r.get(0)).optional()?)
 }
 
 /// `pending` again or `copying`: nothing about the item is proven.
@@ -552,8 +692,11 @@ pub fn set_verified(
     dest_rel: &str,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE import_items SET copy_status = 'verified', full_hash = ?2, sample_hash = COALESCE(?3, sample_hash),
-            dest_rel = ?4, updated_at = ?5 WHERE id = ?1",
+        &format!(
+            "UPDATE import_items SET copy_status = 'verified', full_hash = ?2, sample_hash = COALESCE(?3, sample_hash),
+                dest_rel = ?4, updated_at = ?5, {} WHERE id = ?1",
+            keep_second_rel("?4")
+        ),
         params![item_id, full_hash, sample_hash, dest_rel, now()],
     )?;
     Ok(())
@@ -563,7 +706,7 @@ pub fn set_verified(
 /// nobody knows.
 pub fn set_destination(conn: &Connection, item_id: i64, dest_rel: &str) -> Result<()> {
     conn.execute(
-        "UPDATE import_items SET dest_rel = ?2, updated_at = ?3 WHERE id = ?1",
+        &format!("UPDATE import_items SET dest_rel = ?2, updated_at = ?3, {} WHERE id = ?1", keep_second_rel("?2")),
         params![item_id, dest_rel, now()],
     )?;
     Ok(())
@@ -582,8 +725,11 @@ pub fn set_placed(
 ) -> Result<()> {
     let tx = SavepointGuard::new(conn, "import_set_placed")?;
     conn.execute(
-        "UPDATE import_items SET copy_status = 'placed', full_hash = ?2, sample_hash = COALESCE(?3, sample_hash),
-            dest_rel = ?4, error = NULL, updated_at = ?5 WHERE id = ?1",
+        &format!(
+            "UPDATE import_items SET copy_status = 'placed', full_hash = ?2, sample_hash = COALESCE(?3, sample_hash),
+                dest_rel = ?4, error = NULL, followed_up = 0, updated_at = ?5, {} WHERE id = ?1",
+            keep_second_rel("?4")
+        ),
         params![item_id, full_hash, sample_hash, dest_rel, now()],
     )?;
     if adopted {
@@ -654,7 +800,8 @@ pub fn set_phase(conn: &Connection, run_id: i64, status: ImportRunStatus) -> Res
 /// The catalog holds the item's copy as `file_id`. `remark`: what did not work about it all the same.
 pub fn set_cataloged(conn: &Connection, item_id: i64, file_id: i64, remark: Option<&str>) -> Result<()> {
     conn.execute(
-        "UPDATE import_items SET copy_status = 'cataloged', file_id = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
+        "UPDATE import_items SET copy_status = 'cataloged', file_id = ?2, error = ?3, followed_up = 0, updated_at = ?4
+         WHERE id = ?1",
         params![item_id, file_id, remark, now()],
     )?;
     Ok(())
@@ -751,7 +898,8 @@ pub fn lights_without_calibration(conn: &Connection, run_id: i64) -> Result<Vec<
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The follow-up is over: store its half of the summary. The frames it was for are not followed up again.
+/// The follow-up is over: store its half of the summary. The files it was for, those the scanner refused included, are
+/// not gone through again.
 pub fn end_follow_up(
     conn: &Connection,
     run_id: i64,
@@ -765,7 +913,7 @@ pub fn end_follow_up(
         params![run_id, serde_json::to_string(&summary)?],
     )?;
     conn.execute(
-        "UPDATE import_items SET followed_up = 1 WHERE run_id = ?1 AND copy_status = 'cataloged'",
+        &format!("UPDATE import_items SET followed_up = 1 WHERE run_id = ?1 AND {COPIED}"),
         [run_id],
     )?;
     tx.commit()?;
@@ -894,20 +1042,28 @@ pub fn page_items(
 /// Where a ticked item goes, and which of its copies are already there.
 pub struct Destination {
     pub dest_rel: String,
+    /// The same below the second folder.
+    pub second_rel: String,
     pub size: i64,
     pub copied: bool,
     pub second_copied: bool,
 }
 
-/// The ticked items that have a destination.
+/// The ticked items that have a destination and were not given up.
 pub fn selected_destinations(conn: &Connection, run_id: i64) -> Result<Vec<Destination>> {
     Ok(conn
         .prepare(&format!(
-            "SELECT dest_rel, size, {COPIED}, second_status IS 'placed' FROM import_items
-             WHERE run_id = ?1 AND selected = 1 AND dest_rel IS NOT NULL ORDER BY id"
+            "SELECT dest_rel, size, {COPIED}, second_status IS 'placed', COALESCE(second_rel, dest_rel) FROM import_items
+             WHERE run_id = ?1 AND selected = 1 AND given_up = 0 AND dest_rel IS NOT NULL ORDER BY id"
         ))?
         .query_map([run_id], |r| {
-            Ok(Destination { dest_rel: r.get(0)?, size: r.get(1)?, copied: r.get(2)?, second_copied: r.get(3)? })
+            Ok(Destination {
+                dest_rel: r.get(0)?,
+                size: r.get(1)?,
+                copied: r.get(2)?,
+                second_copied: r.get(3)?,
+                second_rel: r.get(4)?,
+            })
         })?
         .collect::<rusqlite::Result<_>>()?)
 }

@@ -40,6 +40,8 @@ mod fault;
 #[cfg(all(test, feature = "render", feature = "solver"))]
 mod run_tests;
 #[cfg(test)]
+mod second_tests;
+#[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

@@ -392,6 +392,7 @@ impl ScanMeter<'_> {
             run_id: self.run_id,
             phase: ImportRunStatus::Scanning,
             step: Some(step),
+            place: None,
             current: p.current as i64,
             total: p.total as i64,
             bytes_done: 0,

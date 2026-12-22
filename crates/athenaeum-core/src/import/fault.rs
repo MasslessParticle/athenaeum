@@ -7,7 +7,7 @@ use std::path::Path;
 /// Where the copy asks. An `Err` stands for the system's own error at that place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
-    /// Before each read of the source.
+    /// Before each read of the source, or of the library's file for a second copy.
     SourceRead,
     TempCreated,
     /// Before each buffer is handed to the writer.
@@ -25,7 +25,12 @@ pub(crate) enum Point {
     Unlinked,
     /// The last step before `placed` is stored.
     BeforePlaced,
+    /// Before each file; the path is the one it is read from.
     BetweenFiles,
+    /// Every library copy is made, and no second one is begun.
+    LibraryDone,
+    /// The second copies are made, and nothing is cataloged.
+    SecondDone,
     /// The scanner has the files in the catalog, and no item knows its row yet.
     ListScanned,
     /// Every item knows its row; the follow-up has not begun.

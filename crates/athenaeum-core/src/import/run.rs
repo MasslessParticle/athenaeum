@@ -1,9 +1,9 @@
-//! A run from its start to its end: the copy phase, then the catalog ([`super::catalog`]) and the follow-up
-//! ([`super::follow_up`]).
+//! A run from its start to its end: the library's copies, the second copies, then the catalog ([`super::catalog`]) and
+//! the follow-up ([`super::follow_up`]).
 //!
-//! The copy phase takes every ticked file, one after the other, until all are done or something stops it. One file at a
-//! time, reading and writing overlapped: a card or a hard disk that has to serve two files at once spends the time on
-//! finding them.
+//! Each copy phase takes every file it is for, one after the other, until all are done or something stops it. One file
+//! at a time, reading and writing overlapped: a card or a hard disk that has to serve two files at once spends the time
+//! on finding them. What stops the second copies stops nothing else.
 
 use super::copy::{self, CopyError, Job, Root, Side};
 use super::models::*;
@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::collections::HashSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -38,7 +38,7 @@ pub fn start(conn: &Connection, run_id: i64) -> Result<(), ApiError> {
 }
 
 /// Take a run that stopped part-way back to `copying`; [`run_to_end`] then goes on where it ended. `retry_failed` gives the
-/// failed files another chance, in a finished run too.
+/// failed files another chance, and an ended run the second copies it lacks.
 pub fn resume(conn: &Connection, run_id: i64, retry_failed: bool) -> Result<(), ApiError> {
     plan::resume_copy(conn, run_id, retry_failed)
 }
@@ -61,6 +61,8 @@ enum CopyEnd {
     Cancelled,
     /// Why nothing more can be copied now.
     Interrupted(String),
+    /// The library has its files; why no more second copies can be made now. The rest of the import goes on.
+    SecondInterrupted(String),
 }
 
 /// Work on a run that [`start`], [`resume`] or [`abandon`] put into `copying`, to its end: copy, catalog, follow-up.
@@ -89,8 +91,8 @@ fn work(
     let cancel = active.cancel_flag();
     let run = db::get_run(&database.conn(), run_id, &HashSet::from([run_id]))?.context("the import no longer exists")?;
 
-    // Held from before the first copy, so that no scan catalogs half an import.
-    let held = if cancel.load(Ordering::SeqCst) {
+    // Held from before the first copy, so that no scan catalogs half an import. Second copies alone do not need it.
+    let held = if cancel.load(Ordering::SeqCst) || !db::needs_library(&database.conn(), run_id)? {
         None
     } else {
         match catalog::cover(ctx, &run)? {
@@ -103,17 +105,17 @@ fn work(
             }
         }
     };
-    let (mut end, summary) = {
-        let conn = database.conn();
-        let end = copy_phase(&conn, run_id, cancel, &mut |p| send(emitter, &p))?;
-        (end, db::store_copy_summary(&conn, run_id)?)
-    };
+    let (mut end, summary) = copies(&database.conn(), run_id, cancel, &mut |p| send(emitter, &p))?;
     if matches!(end, CopyEnd::Interrupted(_)) || summary.copied == 0 {
         return finish(&database.conn(), run_id, end, &summary);
     }
     // This cancel has done its work, also where nothing was left to copy. One that comes from here on is about the wait
     // for a scan and the follow-up.
     let cancelled = cancel.swap(false, Ordering::SeqCst);
+    // The run was taken up again for its second copies alone.
+    if db::counts(&database.conn(), run_id)?.to_catalog == 0 {
+        return finish(&database.conn(), run_id, end, &summary);
+    }
 
     let steps = Steps::new(emitter, &run, ImportRunStatus::Cataloging, summary.bytes);
     let mut remarks = match catalog::catalog(ctx, &run, held, active, &steps)? {
@@ -140,7 +142,33 @@ fn work(
     finish(&conn, run_id, end, &summary)
 }
 
-/// The copy phase alone, and the run ends with it: what the tests of the copy look at.
+/// Both copy phases, and what they add to the summary. Nothing is copied to the second folder before the library has all
+/// it can get.
+fn copies(
+    conn: &Connection,
+    run_id: i64,
+    cancel: &AtomicBool,
+    progress: OnCopyProgress<'_>,
+) -> Result<(CopyEnd, ImportSummary)> {
+    let run = db::get_run(conn, run_id, &HashSet::from([run_id]))?.context("the import no longer exists")?;
+    // Which drive is there now: another one in its place later is not the one the user chose.
+    let second = run.options.second_copy_path.as_deref().map(|p| Root::at(Path::new(p)));
+    let mut end = if db::needs_library(conn, run_id)? {
+        copy_phase(conn, &run, cancel, progress)?
+    } else {
+        CopyEnd::Finished
+    };
+    let mut summary = db::store_copy_summary(conn, run_id)?;
+    if let (CopyEnd::Finished, Some(second)) = (&end, second) {
+        fault!(LibraryDone, &second.path)?;
+        end = second_phase(conn, &run, second, cancel, progress)?;
+        summary = db::store_copy_summary(conn, run_id)?;
+        fault!(SecondDone, Path::new(&run.source_path))?;
+    }
+    Ok((end, summary))
+}
+
+/// The copy phases alone, and the run ends with them: what the tests of the copy look at.
 #[cfg(test)]
 pub fn run(
     conn: &Connection,
@@ -149,8 +177,8 @@ pub fn run(
     progress: OnCopyProgress<'_>,
 ) -> Result<ImportRunStatus, ApiError> {
     refuse_unstarted(conn, run_id)?;
-    copy_phase(conn, run_id, cancel, progress)
-        .and_then(|end| finish(conn, run_id, end, &db::store_copy_summary(conn, run_id)?))
+    copies(conn, run_id, cancel, progress)
+        .and_then(|(end, summary)| finish(conn, run_id, end, &summary))
         .map_err(|e| broke_off(conn, run_id, e))
 }
 
@@ -172,13 +200,18 @@ fn broke_off(conn: &Connection, run_id: i64, e: anyhow::Error) -> ApiError {
 
 fn finish(conn: &Connection, run_id: i64, end: CopyEnd, summary: &ImportSummary) -> Result<ImportRunStatus> {
     let (status, error) = match end {
-        CopyEnd::Interrupted(why) => (ImportRunStatus::Interrupted, Some(why)),
+        CopyEnd::Interrupted(why) | CopyEnd::SecondInterrupted(why) => (ImportRunStatus::Interrupted, Some(why)),
         CopyEnd::Cancelled => (ImportRunStatus::Cancelled, None),
+        // It got its second copies after it was cancelled; what it left on the card it still left.
+        CopyEnd::Finished if db::has_given_up(conn, run_id)? => (ImportRunStatus::Cancelled, None),
         CopyEnd::Finished if summary.copied == 0 && summary.failed > 0 => {
             (ImportRunStatus::Failed, Some("None of the files could be copied.".to_string()))
         }
         CopyEnd::Finished => (ImportRunStatus::Done, None),
     };
+    if status == ImportRunStatus::Cancelled {
+        db::give_up_uncopied(conn, run_id)?;
+    }
     db::end_run(conn, run_id, status, error.as_deref())?;
     tracing::info!(
         run_id,
@@ -186,6 +219,8 @@ fn finish(conn: &Connection, run_id: i64, end: CopyEnd, summary: &ImportSummary)
         copied = summary.copied,
         adopted = summary.adopted,
         failed = summary.failed,
+        second_copied = summary.second_copied,
+        second_failed = summary.second_failed,
         error = error.as_deref().unwrap_or(""),
         "import ended"
     );
@@ -246,6 +281,7 @@ impl<'a> Steps<'a> {
             run_id: self.run_id,
             phase: self.phase,
             step: None,
+            place: (self.phase == ImportRunStatus::Copying).then_some(ImportPlace::Library),
             current,
             total,
             bytes_done: self.bytes_done,
@@ -316,24 +352,28 @@ impl ProgressEmitter for Relay<'_> {
     }
 }
 
-fn copy_phase(conn: &Connection, run_id: i64, cancel: &AtomicBool, progress: OnCopyProgress<'_>) -> Result<CopyEnd> {
-    let run = db::get_run(conn, run_id, &HashSet::from([run_id]))?.context("the import no longer exists")?;
+/// The files a run that goes on is about.
+fn chosen(conn: &Connection, run_id: i64) -> Result<Vec<ImportItem>> {
+    Ok(db::load_items(conn, run_id)?.into_iter().filter(|i| i.selected && !i.given_up && i.can_be_ticked()).collect())
+}
+
+fn copy_phase(conn: &Connection, run: &ImportRun, cancel: &AtomicBool, progress: OnCopyProgress<'_>) -> Result<CopyEnd> {
+    let run_id = run.id;
     let library = run.options.library_path.as_deref().context("the import has no library folder")?;
-    let mut items: Vec<ImportItem> =
-        db::load_items(conn, run_id)?.into_iter().filter(|i| i.selected && i.can_be_ticked()).collect();
+    let mut items = chosen(conn, run_id)?;
     // A run that is cancelled ends, whatever cannot be reached any more.
     let stopped = |why: String| {
         Ok(if cancel.load(Ordering::SeqCst) { CopyEnd::Cancelled } else { CopyEnd::Interrupted(why) })
     };
     let library = Root::at(Path::new(library));
     if let Err(e) = library.check() {
-        return stopped(gone("library", &library.path, &e.to_string()));
+        return stopped(gone(Side::Library, &library.path, &e.to_string()));
     }
     if let Some(why) = tidy_up(conn, run_id, &library, &mut items)? {
         return stopped(why);
     }
 
-    let mut meter = Meter::new(run_id, &items, progress);
+    let mut meter = Meter::new(run, &items, ImportPlace::Library, progress);
     let mut todo: Vec<&ImportItem> = items
         .iter()
         .filter(|i| matches!(i.copy_status, ImportCopyStatus::Pending | ImportCopyStatus::Verified))
@@ -344,18 +384,20 @@ fn copy_phase(conn: &Connection, run_id: i64, cancel: &AtomicBool, progress: OnC
     todo.sort_by_key(|i| (i.copy_status != ImportCopyStatus::Verified, precedence(i)));
 
     let names = items.iter().filter_map(|i| i.dest_rel.as_deref()).map(fold).collect();
-    let mut job = Job { conn, run_id, source: Root::at(Path::new(&run.source_path)), library, cancel, names };
+    let source = Root::at(Path::new(&run.source_path));
+    let mut job = Job { conn, run_id, source, library, second: None, cancel, names };
 
     for item in todo {
         meter.begin(item);
+        let mut placed = false;
         match copy_one(&mut job, item, &mut meter) {
-            Ok(()) => {}
+            Ok(()) => placed = true,
             Err(CopyError::Store(e)) => return Err(e.context(format!("the state of {} was not stored", item.rel_path))),
             Err(CopyError::Cancelled) => {
                 db::set_unproven(conn, item.id, ImportCopyStatus::Pending)?;
                 return Ok(CopyEnd::Cancelled);
             }
-            Err(CopyError::File(why)) => fail(conn, run_id, item, &why)?,
+            Err(CopyError::File(why) | CopyError::Origin(why)) => fail(conn, run_id, item, &why)?,
             Err(CopyError::Io { side, doing, error }) => {
                 tracing::warn!(run_id, path = %item.source_path, error = %error, "{doing}");
                 match judge(&job, &items, item, side, doing, &error) {
@@ -367,15 +409,138 @@ fn copy_phase(conn: &Connection, run_id: i64, cancel: &AtomicBool, progress: OnC
                 }
             }
         }
-        meter.end(item);
+        meter.end(item, placed);
     }
-    // A temp name that could not be removed right after its file was placed, a virus scanner reading it, goes now.
-    for item in &items {
-        if let Err(e) = copy::remove_left_over(&job.library.path, run_id, item) {
+    remove_left_overs(&job.library.path, run_id, &items);
+    Ok(CopyEnd::Finished)
+}
+
+/// A temp name that could not be removed right after its file was placed, a virus scanner reading it, goes now.
+fn remove_left_overs(root: &Path, run_id: i64, items: &[ImportItem]) {
+    for item in items {
+        if let Err(e) = copy::remove_left_over(root, run_id, item) {
             tracing::warn!(run_id, path = %item.rel_path, error = %e, "unfinished import copy could not be removed");
         }
     }
+}
+
+/// Copy what the library has to the second folder. Needs neither the source nor, for a file the source still has, the
+/// library.
+fn second_phase(
+    conn: &Connection,
+    run: &ImportRun,
+    second: Root,
+    cancel: &AtomicBool,
+    progress: OnCopyProgress<'_>,
+) -> Result<CopyEnd> {
+    let run_id = run.id;
+    let library = run.options.library_path.as_deref().context("the import has no library folder")?;
+    let all = chosen(conn, run_id)?;
+    let mut items: Vec<ImportItem> = all.iter().filter(|i| i.is_copied()).cloned().collect();
+    let pending = |i: &ImportItem| i.second_status == Some(ImportSecondStatus::Pending);
+    if !items.iter().any(pending) {
+        return Ok(CopyEnd::Finished);
+    }
+    let library_failed = all.iter().any(|i| i.copy_status == ImportCopyStatus::Failed);
+    let stopped = |why: String| {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(CopyEnd::Cancelled);
+        }
+        tracing::warn!(run_id, reason = %why, "second copies stopped");
+        let library = if library_failed { "The library has every file that could be copied" } else { "The library is complete" };
+        Ok(CopyEnd::SecondInterrupted(format!("{library}; second copies are missing. {why}")))
+    };
+    // It may have been connected since the run began.
+    let second = if second.was_missing() { Root::at(&second.path) } else { second };
+    if let Err(e) = second.check() {
+        return stopped(gone(Side::Second, &second.path, &e.to_string()));
+    }
+    let rules = plan::second_blockers(conn, &second.path, Some(Path::new(library)), Path::new(&run.source_path))?;
+    if !rules.is_empty() {
+        return stopped(rules.join(" "));
+    }
+    if let Some(why) = tidy_up_second(conn, run_id, &second, &mut items)? {
+        return stopped(why);
+    }
+
+    let mut meter = Meter::new(run, &all, ImportPlace::Second, progress);
+    let mut todo: Vec<&ImportItem> = items.iter().filter(|i| pending(i)).collect();
+    todo.sort_by_key(|i| precedence(i));
+    let names = items.iter().filter_map(copy::second_rel).map(fold).collect();
+    let (source, library) = (Root::at(Path::new(&run.source_path)), Root::at(Path::new(library)));
+    let mut job = Job { conn, run_id, source, library, second: Some(second), cancel, names };
+
+    for item in todo {
+        meter.begin(item);
+        let mut placed = false;
+        match second_one(&mut job, item, &mut meter) {
+            Ok(()) => placed = true,
+            Err(CopyError::Store(e)) => return Err(e.context(format!("the state of {} was not stored", item.rel_path))),
+            Err(CopyError::Cancelled) => return Ok(CopyEnd::Cancelled),
+            Err(CopyError::File(why) | CopyError::Origin(why)) => fail_second(conn, run_id, item, &why)?,
+            Err(CopyError::Io { side, doing, error }) => {
+                tracing::warn!(run_id, path = %item.rel_path, error = %error, "second copy: {doing}");
+                match judge(&job, &items, item, side, doing, &error) {
+                    Verdict::File(why) => fail_second(conn, run_id, item, &why)?,
+                    Verdict::Stop(why) => return stopped(why),
+                }
+            }
+        }
+        meter.end(item, placed);
+    }
+    if let Some(second) = &job.second {
+        remove_left_overs(&second.path, run_id, &items);
+    }
     Ok(CopyEnd::Finished)
+}
+
+fn second_one(job: &mut Job<'_>, item: &ImportItem, meter: &mut Meter<'_>) -> Result<(), CopyError> {
+    if job.cancel.load(Ordering::SeqCst) {
+        return Err(CopyError::Cancelled);
+    }
+    let from = copy::library_path(&job.library.path, item).unwrap_or_default();
+    fault!(BetweenFiles, &from).map_err(|error| CopyError::Io {
+        side: Side::Second,
+        doing: "The folder cannot be read",
+        error,
+    })?;
+    let placed = copy::copy_second(job, item, &mut |bytes| meter.bytes(bytes))?;
+    tracing::debug!(run_id = job.run_id, path = %item.rel_path, adopted = placed.adopted, "second copy placed");
+    Ok(())
+}
+
+fn fail_second(conn: &Connection, run_id: i64, item: &ImportItem, why: &str) -> Result<()> {
+    tracing::warn!(run_id, path = %item.rel_path, error = why, "second copy failed");
+    db::set_second_failed(conn, item.id, why)
+}
+
+/// [`tidy_up`] for the second folder.
+fn tidy_up_second(conn: &Connection, run_id: i64, second: &Root, items: &mut [ImportItem]) -> Result<Option<String>> {
+    if items.iter().any(|i| i.second_status == Some(ImportSecondStatus::Placed)) {
+        if let Some(why) = emptied(second) {
+            return Ok(Some(gone(Side::Second, &second.path, &why)));
+        }
+    }
+    for item in items {
+        match item.second_status {
+            Some(ImportSecondStatus::Placed) => {
+                if !still_there(copy::second_path(&second.path, item), run_id, item) {
+                    tracing::warn!(run_id, path = %item.rel_path, "a second copy is gone, making it again");
+                    db::set_second_pending(conn, item.id)?;
+                    item.second_status = Some(ImportSecondStatus::Pending);
+                }
+            }
+            _ => {
+                if let Err(e) = copy::remove_left_over(&second.path, run_id, item) {
+                    if second.check().is_err() {
+                        return Ok(Some(gone(Side::Second, &second.path, &e.to_string())));
+                    }
+                    tracing::warn!(run_id, path = %item.rel_path, error = %e, "unfinished second copy could not be removed");
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn copy_one(job: &mut Job<'_>, item: &ImportItem, meter: &mut Meter<'_>) -> Result<(), CopyError> {
@@ -417,13 +582,9 @@ fn precedence(item: &ImportItem) -> (u8, &str) {
 /// one the run copied into.
 fn tidy_up(conn: &Connection, run_id: i64, library: &Root, items: &mut [ImportItem]) -> Result<Option<String>> {
     use ImportCopyStatus::*;
-    let stopped = |e: &io::Error| gone("library", &library.path, &e.to_string());
-    if items.iter().any(|i| matches!(i.copy_status, Placed | Cataloged)) {
-        // An unmounted drive leaves an empty folder behind, which must not be filled on the system disk.
-        match std::fs::read_dir(&library.path).map(|mut entries| entries.next().is_none()) {
-            Ok(false) => {}
-            Ok(true) => return Ok(Some(gone("library", &library.path, "it is empty, and files were copied into it"))),
-            Err(e) => return Ok(Some(stopped(&e))),
+    if items.iter().any(ImportItem::is_copied) {
+        if let Some(why) = emptied(library) {
+            return Ok(Some(gone(Side::Library, &library.path, &why)));
         }
     }
     for item in items {
@@ -432,23 +593,13 @@ fn tidy_up(conn: &Connection, run_id: i64, library: &Root, items: &mut [ImportIt
         }
         if let Err(e) = copy::remove_left_over(&library.path, run_id, item) {
             if library.check().is_err() {
-                return Ok(Some(stopped(&e)));
+                return Ok(Some(gone(Side::Library, &library.path, &e.to_string())));
             }
             tracing::warn!(run_id, path = %item.rel_path, error = %e, "unfinished import copy could not be removed");
         }
         let again = match item.copy_status {
             Copying => true,
-            Placed => {
-                let path = copy::library_path(&library.path, item);
-                match path.map(std::fs::metadata) {
-                    Some(Ok(meta)) => !meta.is_file() || meta.len() as i64 != item.size,
-                    Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => {
-                        tracing::warn!(run_id, path = %item.rel_path, error = %e, "placed import file could not be checked");
-                        false
-                    }
-                    _ => true,
-                }
-            }
+            Placed => !still_there(copy::library_path(&library.path, item), run_id, item),
             _ => false,
         };
         if again {
@@ -462,6 +613,28 @@ fn tidy_up(conn: &Connection, run_id: i64, library: &Root, items: &mut [ImportIt
     Ok(None)
 }
 
+/// Why a folder that files were copied into cannot be the same one: an unmounted drive leaves an empty folder behind,
+/// which must not be filled on the system disk.
+fn emptied(root: &Root) -> Option<String> {
+    match std::fs::read_dir(&root.path).map(|mut entries| entries.next().is_none()) {
+        Ok(false) => None,
+        Ok(true) => Some("it is empty, and files were copied into it".into()),
+        Err(e) => Some(e.to_string()),
+    }
+}
+
+/// The item's copy is where it was placed, with its size. One that cannot be asked about counts as there.
+fn still_there(path: Option<PathBuf>, run_id: i64, item: &ImportItem) -> bool {
+    match path.map(std::fs::metadata) {
+        Some(Ok(meta)) => meta.is_file() && meta.len() as i64 == item.size,
+        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => {
+            tracing::warn!(run_id, path = %item.rel_path, error = %e, "placed import file could not be checked");
+            true
+        }
+        _ => false,
+    }
+}
+
 enum Verdict {
     File(String),
     Stop(String),
@@ -469,23 +642,36 @@ enum Verdict {
 
 /// Whether an I/O error is one bad file or the end of the run.
 fn judge(job: &Job<'_>, items: &[ImportItem], item: &ImportItem, side: Side, doing: &str, error: &io::Error) -> Verdict {
-    if side == Side::Library && device::is_full(error) {
-        let free = plan::free_at(&job.library.path);
+    let library = (Side::Library, &job.library);
+    // The two places at work: the source has no part in the second copies.
+    let (to, from) = match &job.second {
+        Some(second) => ((Side::Second, second), library),
+        None => (library, (Side::Source, &job.source)),
+    };
+    if side == to.0 && device::is_full(error) {
+        let drive = if side == Side::Second { "The second copy's drive" } else { "The library's drive" };
+        let free = plan::free_at(&to.1.path);
         if item.size >= FAT32_LIMIT && free.is_some_and(|f| f > item.size) {
-            return Verdict::File("The library's drive cannot hold a file of this size.".into());
+            return Verdict::File(format!("{drive} cannot hold a file of this size."));
         }
         let free = free.map_or("an unknown amount is".into(), |f| format!("{} are", plan::human_bytes(f)));
-        return Verdict::Stop(format!(
-            "The library's drive is full: {free} free. Make room and resume; what was copied stays."
-        ));
+        return Verdict::Stop(format!("{drive} is full: {free} free. Make room and resume; what was copied stays."));
     }
     let text = error.to_string();
-    let (source, library) = (("source", &job.source), ("library", &job.library));
-    let (own, other) = if side == Side::Source { (source, library) } else { (library, source) };
+    let (own, other) = if side == from.0 { (from, to) } else { (to, from) };
     for (what, root) in [own, other] {
         if let Err(e) = root.check() {
             return Verdict::Stop(gone(what, &root.path, &e.to_string()));
         }
+    }
+    if side == Side::Second
+        && (error.kind() == io::ErrorKind::ReadOnlyFilesystem
+            || (error.kind() == io::ErrorKind::PermissionDenied && !copy::can_write(&own.1.path, job.run_id)))
+    {
+        return Verdict::Stop(format!(
+            "Nothing can be written to {} ({text}). Make it writable and resume; what was copied stays.",
+            own.1.path.display()
+        ));
     }
     if device::is_drive_failure(error) {
         return Verdict::Stop(gone(own.0, &own.1.path, &text));
@@ -495,40 +681,61 @@ fn judge(job: &Job<'_>, items: &[ImportItem], item: &ImportItem, side: Side, doi
         && error.kind() == io::ErrorKind::NotFound
         && !items.iter().any(|i| Path::new(&i.source_path).exists())
     {
-        return Verdict::Stop(gone("source", &job.source.path, "it holds none of this import's files"));
+        return Verdict::Stop(gone(Side::Source, &job.source.path, "it holds none of this import's files"));
     }
     Verdict::File(format!("{doing}: {text}"))
 }
 
-fn gone(what: &str, path: &Path, why: &str) -> String {
-    format!("The {what} folder {} is not available ({why}). Connect it again and resume; what was copied stays.", path.display())
+fn gone(side: Side, path: &Path, why: &str) -> String {
+    let what = match side {
+        Side::Source => "source folder",
+        Side::Library => "library folder",
+        Side::Second => "folder for the second copies",
+    };
+    format!("The {what} {} is not available ({why}). Connect it again and resume; what was copied stays.", path.display())
 }
 
-/// Counts files and bytes and passes them on, not too often.
+/// Counts files and bytes and passes them on, not too often. The files are those of one place; the bytes are those of
+/// both copies, so that they and the time left run through both phases.
 struct Meter<'a> {
     now: ImportProgressEvent,
     /// Bytes of the files before the current one.
     before: i64,
+    /// How often a file's bytes count when its copy failed: it gets no second one either.
+    copies: i64,
     last: Option<Instant>,
     out: OnCopyProgress<'a>,
 }
 
 impl<'a> Meter<'a> {
-    fn new(run_id: i64, items: &[ImportItem], out: OnCopyProgress<'a>) -> Self {
-        use ImportCopyStatus::*;
-        let done = |i: &&ImportItem| matches!(i.copy_status, Placed | Cataloged | Failed);
-        let before = items.iter().filter(done).map(|i| i.size).sum();
+    /// `items`: all the run is about.
+    fn new(run: &ImportRun, items: &[ImportItem], place: ImportPlace, out: OnCopyProgress<'a>) -> Self {
+        use ImportCopyStatus::Failed;
+        let second = |i: &&ImportItem| matches!(i.second_status, Some(ImportSecondStatus::Placed | ImportSecondStatus::Failed));
+        let first = |i: &&ImportItem| i.is_copied() || i.copy_status == Failed;
+        let bytes = |of: &dyn Fn(&&ImportItem) -> bool| items.iter().filter(of).map(|i| i.size).sum::<i64>();
+        let count = |of: &dyn Fn(&&ImportItem) -> bool| items.iter().filter(of).count() as i64;
+        let copies = if run.options.second_copy_path.is_some() { 2 } else { 1 };
+        let before = match copies {
+            1 => bytes(&first),
+            _ => bytes(&first) + bytes(&|i| i.copy_status == Failed || (i.is_copied() && second(i))),
+        };
+        let (current, total) = match place {
+            ImportPlace::Library => (count(&first), items.len() as i64),
+            ImportPlace::Second => (count(&|i| i.is_copied() && second(i)), count(&|i| i.is_copied())),
+        };
         let now = ImportProgressEvent {
-            run_id,
+            run_id: run.id,
             phase: ImportRunStatus::Copying,
             step: None,
-            current: items.iter().filter(done).count() as i64,
-            total: items.len() as i64,
+            place: Some(place),
+            current,
+            total,
             bytes_done: before,
-            bytes_total: items.iter().map(|i| i.size).sum(),
+            bytes_total: copies * items.iter().map(|i| i.size).sum::<i64>(),
             current_file: None,
         };
-        Self { now, before, last: None, out }
+        Self { now, before, copies, last: None, out }
     }
 
     fn begin(&mut self, item: &ImportItem) {
@@ -542,8 +749,10 @@ impl<'a> Meter<'a> {
         self.tell(false);
     }
 
-    fn end(&mut self, item: &ImportItem) {
-        self.before += item.size;
+    /// `placed`: this copy was made.
+    fn end(&mut self, item: &ImportItem, placed: bool) {
+        let done = if !placed && self.now.place == Some(ImportPlace::Library) { self.copies } else { 1 };
+        self.before += done * item.size;
         self.now.bytes_done = self.before;
         self.now.current += 1;
         self.tell(self.now.current == self.now.total);
