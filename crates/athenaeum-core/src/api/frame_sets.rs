@@ -414,6 +414,11 @@ pub(crate) fn auto_generate_frame_sets_among(
             &conn,
         )?;
 
+        // The set with its nights, sessions and members, or nothing: a set left without members is never
+        // completed, its frames would form a second one
+        let whole_set = db::SavepointGuard::new(&conn, "auto_generated_set")?;
+        let mut project_match = None;
+
         // Create frames_set
         let set_id = db::create_frames_set(
             &conn,
@@ -440,15 +445,11 @@ pub(crate) fn auto_generate_frame_sets_among(
             Ok(Some((ra, dec))) => {
                 match crate::api::collab::find_matching_projects(&conn, ra, dec, set_id) {
                     Ok(matches) if !matches.is_empty() => {
-                        crate::events::emit_event(
-                            emitter,
-                            "project-set-match",
-                            &crate::api::collab::ProjectSetMatchEvent {
-                                frames_set_id: set_id,
-                                set_name: cluster.name.clone(),
-                                matches,
-                            },
-                        );
+                        project_match = Some(crate::api::collab::ProjectSetMatchEvent {
+                            frames_set_id: set_id,
+                            set_name: cluster.name.clone(),
+                            matches,
+                        });
                     }
                     Ok(_) => {}
                     Err(err) => {
@@ -484,6 +485,10 @@ pub(crate) fn auto_generate_frame_sets_among(
 
                 db::insert_session_members(&conn, session_id, &session.frame_ids)?;
             }
+        }
+        whole_set.commit()?;
+        if let Some(event) = project_match {
+            crate::events::emit_event(emitter, "project-set-match", &event);
         }
 
         sets_created += 1;
@@ -2146,6 +2151,28 @@ mod tests {
             0,
             "the unlimited call rewrites the whole list"
         );
+    }
+
+    /// A run that stops inside a set leaves no part of it: the next run makes the set whole.
+    #[test]
+    fn auto_generate_leaves_no_set_without_its_members() {
+        let (_tmp, ctx) = test_ctx();
+        let conn = ctx.db.get().unwrap().conn();
+        insert_light(&conn, 1, "M31", "2026-03-05T22:10:00+00:00", Some(10.0), Some(41.0));
+        insert_light(&conn, 2, "M31", "2026-03-07T22:10:00+00:00", Some(10.0), Some(41.0));
+        conn.execute_batch(
+            "CREATE TRIGGER stop BEFORE INSERT ON sessions WHEN (SELECT COUNT(*) FROM sessions) = 1
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+        )
+        .unwrap();
+        assert!(auto_generate_frame_sets(&ctx, None, None, &NullEmitter).is_err());
+        for table in ["frames_set", "imaging_nights", "sessions", "session_members"] {
+            assert_eq!(count(&conn, &format!("SELECT COUNT(*) FROM {table}")), 0, "{table}");
+        }
+        conn.execute_batch("DROP TRIGGER stop").unwrap();
+        let result = auto_generate_frame_sets(&ctx, None, None, &NullEmitter).unwrap();
+        assert_eq!((result.sets_created, result.frames_clustered), (1, 2));
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM imaging_nights"), 2);
     }
 
     #[test]
