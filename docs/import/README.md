@@ -82,12 +82,15 @@ process likewise; the catalog passed `integrity_check`, the run read as `interru
 web host's own shutdown waits until every open event stream (a browser tab with the app) is closed, import or not; an
 import goes on in that time and may finish.
 
+The desktop app's exit path does not know the worker either. Tried on Windows with 120 frames (3.4 GB) and a second folder:
+the window closed at the 37th library copy and again at the 47th second copy. The process was gone within 0.1 s each time,
+one temp file was left and no half file under a real name; the next start offered Resume, the last leg ran without the
+card, and all three trees had the same hashes.
+
 ## Not proven
 
 - A second drive that is really pulled out. Tried with a `subst` letter unmapped at the tenth of 48 second copies, with
   the card gone at the resume: all three trees had the same hashes and the catalog was written once. The app stores a
   `subst` path as the folder behind it, so the letter was put into the run's row by hand. A drive that hangs instead of
   failing was not tried.
-- Quitting the desktop app in the middle of an import: read, not tried. Its exit path does not know the worker, and the
-  process ends when it is through.
 - A preview from a slow card while the same card is copied: the two compete for it.
