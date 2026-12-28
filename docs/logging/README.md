@@ -10,8 +10,8 @@ practical how-to.
 
 | Deployment | Location |
 | ---- | ---- |
-| Desktop (macOS) | `~/Library/Application Support/com.vsharifov.athenaeum/logs/athenaeum-desktop.<date>.jsonl` |
-| Desktop (Linux) | `<XDG data dir>/com.vsharifov.athenaeum/logs/…` |
+| Desktop (macOS) | `~/Library/Application Support/com.masslessparticle.athenaeum/logs/athenaeum-desktop.<date>.jsonl` |
+| Desktop (Linux) | `<XDG data dir>/com.masslessparticle.athenaeum/logs/…` |
 | Docker / web | `/data/logs/athenaeum-web.<date>.jsonl` + JSON on stdout (`docker logs`) |
 | Anywhere | Settings → "Open log folder", or the `get_log_path` command |
 
@@ -108,7 +108,7 @@ every Claude Code session automatically. Tools:
 - `get_operation(operation_id)` — every event of one operation, cross-module.
 
 By default the server scans BOTH flavor trees — production
-(`com.vsharifov.athenaeum`) and the debug `.dev` sibling — merging events
+(`com.masslessparticle.athenaeum`) and the debug `.dev` sibling — merging events
 chronologically, so a dev session sees the production app's logs alongside
 its own; `ATHENAEUM_LOG_DIR` / `ATHENAEUM_DB_PATH` / `ATHENAEUM_APP_DATA_DIR`
 narrow it to one tree. Operation ids can collide across the two trees — the dev

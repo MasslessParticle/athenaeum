@@ -111,6 +111,10 @@ frames_set
 3. Seed-and-grow, single link: the first unassigned frame seeds a cluster; every unassigned frame within the threshold (great-circle distance) of the cluster's running centre joins, the centre is recomputed as the spherical mean after each join, and the scan repeats until no frame is added. The next unassigned frame seeds the next cluster.
 4. Each cluster is named by a strict-majority `OBJECT` value, else `Unknown @ RA=..., Dec=...`.
 
+Inside core, `auto_generate_frame_sets_among` limits the same run to given frame ids (import's new lights): every other loose light stays loose and keeps its `excluded_frames` row, only the given frames' rows are replaced.
+
+A set is stored with its nights, sessions and members in one transaction: a run that stops part-way leaves whole sets only, and the next run clusters the frames that are still loose.
+
 The pass is single-threaded and O(n^2) typical, O(n^3) worst case (documented in the function's header comment, which names a spatial index as the next step if that is ever hit).
 
 The threshold comes from settings `grouping.threshold.value` (default `3.0`) and `grouping.threshold.unit` (default `deg`; `arcsec`, `arcmin`, `deg` accepted). The Objects page passes `thresholdDeg` only when the value typed there differs from the persisted one. Changing the setting does not regroup existing sets. Details: `docs/catalog/README.md` and the Settings registry (`src/settings/registry.ts`).

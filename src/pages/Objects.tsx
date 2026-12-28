@@ -21,6 +21,7 @@ import type { ObjectsTab } from '../components/ObjectsTableView';
 import { ToolbarContainer, ToolbarButton, ToolbarDivider, ToolbarInfo } from '../components/Toolbar';
 import { useNotifications } from '../contexts/NotificationContext';
 import { useSessionState } from '../contexts/SessionStateContext';
+import { useImportEnd } from '../hooks/useImportEnd';
 import { HistoryNav } from '../components/HistoryNav';
 import { frameSetTab } from './objectsTabs';
 
@@ -218,9 +219,9 @@ export default function Objects() {
     }
   };
 
-  const loadFrameSets = async () => {
+  const loadFrameSets = async (quiet = false) => {
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
       setError(null);
       const sets = await api.invoke<FramesSetWithCount[]>('get_frames_sets', {
         projectId: PROJECT_ID,
@@ -233,6 +234,12 @@ export default function Objects() {
       setLoading(false);
     }
   };
+
+  // Quietly: a rename or a merge in progress on the page stays as it is.
+  useImportEnd(() => {
+    void loadFrameSets(true);
+    void loadExcludedCount();
+  });
 
   // Helper function to detect suggested merges between new and existing sets.
   //

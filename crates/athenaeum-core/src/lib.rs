@@ -85,6 +85,8 @@ pub mod zip_store;
 // + worker over a SharingTransport. Ungated — pure rusqlite/tokio, no
 // render/solver deps, compiles in the headless build.
 pub mod sync;
+// Import: read a card or folder, plan where each frame goes in the library, copy, catalog. Ungated.
+pub mod import;
 // The personal-sync transport (`sharing`: the iroh node, the wire, the loopback), the portable package format
 // (`package`) and the app account layer (`account`: hub client, device identity, token store) live in
 // `athenaeum-net`; core re-exports them at their old paths. Ungated — no render/solver deps.

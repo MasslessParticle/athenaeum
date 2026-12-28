@@ -55,7 +55,7 @@ pub struct McpStatus {
     pub enabled: bool,
     /// `off` | `starting` | `serving` | `elsewhere` | `failed`.
     pub state: String,
-    /// `athenaeum` (release) or `athenaeum-dev` (debug build): the name an assistant lists this build under.
+    /// `athenaeum-fork` (release) or `athenaeum-fork-dev` (debug build): the name an assistant lists this build under.
     pub server_name: String,
     /// Desktop: where the local channel listens (`unix:<path>` or `pipe:<name>`); `null` when nothing listens.
     pub endpoint: Option<String>,
@@ -523,11 +523,12 @@ impl McpHost {
         let build = if self.identity.server_name.ends_with("-dev") { "dev" } else { "release" };
         let bridge = if desktop { std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.join(BRIDGE_FILE))) } else { None };
         let app_data = if desktop { self.app_data() } else { None };
-        let config = bridge.as_ref().map(|b| desktop_client_config(self.identity.server_name, b, build, app_data.as_deref()));
+        let entry_name = super::client_entry_name(self.identity.server_name);
+        let config = bridge.as_ref().map(|b| desktop_client_config(&entry_name, b, build, app_data.as_deref()));
         McpStatus {
             enabled: ch.enabled,
             state: ch.state.word().to_string(),
-            server_name: self.identity.server_name.to_string(),
+            server_name: entry_name,
             endpoint: ch.endpoint.as_ref().map(Endpoint::to_text),
             token: if desktop { None } else { ch.token.clone() },
             bridge_found: bridge.as_ref().is_some_and(|b| b.is_file()),

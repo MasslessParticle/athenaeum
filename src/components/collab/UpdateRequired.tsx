@@ -1,5 +1,6 @@
 import { AlertTriangle } from 'lucide-react';
 import { useUpdates } from '../../contexts/UpdatesContext';
+import { UPDATES_ENABLED, UPDATES_OFF } from '../../types/fork';
 
 /**
  * Shown by `Projects.tsx` and `ProjectDetail.tsx` when a hub call refused
@@ -13,14 +14,14 @@ export default function UpdateRequired() {
   return (
     <div className="flex flex-wrap items-center gap-2 rounded border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-content-secondary">
       <AlertTriangle size={14} className="shrink-0 text-warning" />
-      <span>This project hub needs a newer Athenaeum. Update to keep collaborating.</span>
-      <button
+      <span>This project hub needs a newer Athenaeum. {UPDATES_ENABLED ? 'Update to keep collaborating.' : UPDATES_OFF}</span>
+      {UPDATES_ENABLED && <button
         type="button"
         onClick={() => openAvailable()}
         className="ml-auto rounded border border-border px-2 py-1 text-xs text-content-secondary transition-colors hover:bg-surface-hover"
       >
         Update
-      </button>
+      </button>}
     </div>
   );
 }

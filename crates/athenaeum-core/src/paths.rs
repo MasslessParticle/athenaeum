@@ -11,11 +11,11 @@
 //! Spec: docs/superpowers/specs/2026-08-09-dev-prod-data-separation-design.md
 
 /// The release build's directory name under the platform app-data root.
-pub const APP_DATA_DIR_NAME_RELEASE: &str = "com.vsharifov.athenaeum";
+pub const APP_DATA_DIR_NAME_RELEASE: &str = "com.masslessparticle.athenaeum";
 
 /// The debug build's directory name (the `.dev` sibling). `athenaeum-mcp` keeps a copy of both names and pins it
 /// against these.
-pub const APP_DATA_DIR_NAME_DEV: &str = "com.vsharifov.athenaeum.dev";
+pub const APP_DATA_DIR_NAME_DEV: &str = "com.masslessparticle.athenaeum.dev";
 
 /// Directory name under the platform app-data root
 /// (`~/Library/Application Support`, `%APPDATA%`, `~/.local/share`).
@@ -34,10 +34,10 @@ mod tests {
     #[test]
     fn dev_suffix_tracks_build_profile() {
         if cfg!(debug_assertions) {
-            assert_eq!(app_data_dir_name(), "com.vsharifov.athenaeum.dev");
+            assert_eq!(app_data_dir_name(), "com.masslessparticle.athenaeum.dev");
             assert_eq!(app_data_dir_name(), APP_DATA_DIR_NAME_DEV);
         } else {
-            assert_eq!(app_data_dir_name(), "com.vsharifov.athenaeum");
+            assert_eq!(app_data_dir_name(), "com.masslessparticle.athenaeum");
             assert_eq!(app_data_dir_name(), APP_DATA_DIR_NAME_RELEASE);
         }
     }

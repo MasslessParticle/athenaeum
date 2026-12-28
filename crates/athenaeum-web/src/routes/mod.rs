@@ -26,6 +26,7 @@ mod duplicates;
 mod export;
 mod spatial;
 mod hips;
+mod import;
 mod calendar;
 mod updates;
 mod images;
@@ -210,6 +211,17 @@ pub fn build_router(state: WebAppState, static_dir: Option<PathBuf>) -> Router {
         .route("/api/start_hips_pack", post(hips::start_hips_pack))
         .route("/api/cancel_hips_pack", post(hips::cancel_hips_pack))
         .route("/api/get_hips_pack_status", post(hips::get_hips_pack_status))
+        // Import of a night into the library
+        .route("/api/list_imports", post(import::list_imports))
+        .route("/api/scan_import_source", post(import::scan_import_source))
+        .route("/api/get_import_plan", post(import::get_import_plan))
+        .route("/api/edit_import_items", post(import::edit_import_items))
+        .route("/api/set_import_options", post(import::set_import_options))
+        .route("/api/get_import_options", post(import::get_import_options))
+        .route("/api/start_import", post(import::start_import))
+        .route("/api/cancel_import", post(import::cancel_import))
+        .route("/api/resume_import", post(import::resume_import))
+        .route("/api/get_import_preview", post(import::get_import_preview))
         .route("/api/get_frame_preview", post(images::get_frame_preview))
         // Calendar
         .route("/api/get_calendar_month_data", post(calendar::get_calendar_month_data))

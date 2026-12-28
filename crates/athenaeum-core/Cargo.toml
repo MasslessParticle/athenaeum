@@ -14,6 +14,11 @@ r2d2 = "0.8"
 # r2d2's worker pool, built here so its threads end with the catalog pool (db/mod.rs).
 scheduled-thread-pool = "0.2"
 chrono = { version = "0.4", features = ["serde"] }
+# Import: a night is noon to noon in a named zone (`import::night`), the computer's by default. Both were in the lock already.
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
+# Import: folder names are written NFC and compared without case (`import::template`). In the lock already, through rmcp.
+unicode-normalization = "0.1"
 rayon = "1.10"
 walkdir = "2"
 anyhow = "1"

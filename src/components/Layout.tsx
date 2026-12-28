@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Outlet, NavLink, useLocation } from 'react-router-dom';
-import { Files, Calendar, Target, Focus, Camera, Settings, Trash2, Info, Users, ChevronsLeft, ChevronsRight, ArrowLeftRight } from 'lucide-react';
+import { Files, Calendar, Target, Focus, Camera, Settings, Trash2, Info, Users, ChevronsLeft, ChevronsRight, ArrowLeftRight, HardDriveDownload } from 'lucide-react';
 import { ArchiveResumeBanner } from './archive/ArchiveResumeBanner';
 import { ScanProgressProvider } from '../contexts/ScanProgressContext';
 import { ScanProgressIndicator } from './ScanProgressIndicator';
@@ -35,6 +35,7 @@ import DeviceReplaceDialog, { DeviceReplaceProvider } from './collab/DeviceRepla
 import { McpPlanProvider } from '../contexts/McpPlanContext';
 import { PlanWindow } from './mcp/PlanWindow';
 import { useContentIndexNotifications } from '../hooks/useContentIndex';
+import { useImportNotifications } from '../hooks/useImportNotifications';
 import Logo from '../assets/athenaeum.png';
 
 /** Mounts the global `project-set-match` listener. Rendered inside
@@ -63,6 +64,13 @@ function ContentIndexListener() {
   return null;
 }
 
+/** Mounts the global `import-complete` listener, for the same reason
+ * `ProjectMatchesListener` exists: an import goes on when its page is left. */
+function ImportListener() {
+  useImportNotifications();
+  return null;
+}
+
 /** Mounts the app-wide back/forward shortcuts. Rendered inside
  * `NavHistoryProvider` for the same reason the listeners above live in their own
  * components: the hook needs a context the Layout body itself sits above. */
@@ -86,6 +94,7 @@ export default function Layout() {
 
   const navItems = [
     { to: '/files', icon: Files, label: 'File Manager' },
+    { to: '/import', icon: HardDriveDownload, label: 'Import' },
     { to: '/objects', icon: Target, label: 'Objects' },
     { to: '/projects', icon: Users, label: 'Projects' },
     { to: '/equipment', icon: Camera, label: 'Equipment' },
@@ -196,6 +205,7 @@ export default function Layout() {
           {/* What an assistant prepared over MCP: the one window where the user ticks, applies or cancels. */}
           <PlanWindow />
           <ContentIndexListener />
+          <ImportListener />
           <GlobalNavKeys />
         </div>
         </McpPlanProvider>

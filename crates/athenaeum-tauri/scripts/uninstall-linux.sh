@@ -6,12 +6,12 @@
 
 set -euo pipefail
 
-APP_ID="com.vsharifov.athenaeum"
-APP_NAME="athenaeum"
+APP_ID="com.masslessparticle.athenaeum"
+APP_NAME="athenaeum-fork"
 
 # System paths (deb/rpm install)
 SYS_BIN="/usr/bin/$APP_NAME"
-SYS_DESKTOP="/usr/share/applications/$APP_NAME.desktop"
+SYS_DESKTOP="/usr/share/applications/Athenaeum Fork.desktop"
 SYS_ICONS="/usr/share/icons/hicolor"
 
 # User data paths

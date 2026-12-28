@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api } from '../api';
 import { useNotifications } from './NotificationContext';
 import type { UpdateCheck, WhatsNew } from '../types/models';
+import { UPDATES_ENABLED } from '../types/fork';
 
 export type DialogMode = 'closed' | 'available' | 'whatsNew';
 
@@ -99,6 +100,7 @@ export function UpdatesProvider({ children }: { children: ReactNode }) {
   }, [notify]);
 
   const runCheck = useCallback(async (): Promise<UpdateCheck | null> => {
+    if (!UPDATES_ENABLED) return null;
     setChecking(true);
     setCheckError(null);
     // A re-check must not leave the previous result's "up to date" banner

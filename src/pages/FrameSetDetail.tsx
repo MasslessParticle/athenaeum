@@ -15,6 +15,7 @@ import { FrameSetHistoryTab } from '../components/FrameSetHistoryTab';
 import { HistoryNav } from '../components/HistoryNav';
 import { useNavHistory } from '../contexts/NavHistoryContext';
 import { useBlackholeEvents } from '../hooks/useBlackholeEvents';
+import { useImportEnd } from '../hooks/useImportEnd';
 import { buildCameraFilterTree, buildMergedCameraFilterTree } from '../components/calibration/utils';
 import { ArchiveDispositionDialog } from '../components/archive/ArchiveDispositionDialog';
 import { ArchiveProgress } from '../components/archive/ArchiveProgress';
@@ -587,6 +588,9 @@ export default function FrameSetDetail() {
       console.error('[projects] quiet refresh after a collab change failed:', err);
     }
   }, [id, refreshCalibrationHierarchy]);
+
+  // An import may have brought this set lights or calibration; the analysis tab reloads its own numbers.
+  useImportEnd(() => { void refreshAfterCollabChange(); });
 
   const showAlert = (title: string, message: string, variant: 'error' | 'warning' | 'info' = 'info') => {
     setAlertDialog({ isOpen: true, title, message, variant });

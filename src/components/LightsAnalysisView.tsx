@@ -23,6 +23,7 @@ import { PlateSolveBatchPanel, type PlateSolveBatchPanelHandle } from './plate-s
 import { ZipExtractionLine } from './zip/ZipExtractionLine';
 import { LightsAnalysisChartView } from './analysis/LightsAnalysisChartView';
 import { useAnalysisProgressContext } from '../contexts/AnalysisProgressContext';
+import { useImportEnd } from '../hooks/useImportEnd';
 import { useZeroPointPassComplete } from '../hooks/useZeroPointPassComplete';
 import { BlinkToolButton, ToolDivider, ToolSelection, ToolSplit, ToolToggle } from './toolbar/LabeledToolbar';
 
@@ -285,6 +286,8 @@ export function LightsAnalysisView({ hierarchy, frameSetId, frameSetName, blackh
   useZeroPointPassComplete(() => {
     loadAnalysisData();
   });
+
+  useImportEnd(() => { void loadAnalysisData(); });
 
   // Enqueue analysis via global queue
   const handleAnalyzeAll = useCallback((force?: boolean) => {

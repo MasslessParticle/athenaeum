@@ -368,6 +368,10 @@ pub mod keys {
     /// Not in `defaults::all()`: read and written only by `api::header_fallbacks`.
     pub const CATALOG_HEADER_FALLBACKS: &str = "catalog.header_fallbacks";
 
+    /// What the next import starts with (typed document, `import::models::ImportOptions`). Absent = its defaults. Not in
+    /// `defaults::all()`: read and written only by `api::import`.
+    pub const IMPORT_OPTIONS: &str = "import.options";
+
     // Compute queue (global FIFO admission for heavy CPU jobs)
     pub const COMPUTE_MAX_CONCURRENT: &str = "compute.max_concurrent";
 

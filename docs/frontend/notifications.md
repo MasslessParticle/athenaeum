@@ -32,7 +32,7 @@ notify({
 - **`NotificationKind`** (icon map lives in `NotificationPanel.tsx`): `files`,
   `update`, `merge`, `scan`, `export`, `analysis`, `platesolve`, `autofind`,
   `archive`, `fileop`, `registration`, `masterbuild`, `calibration`,
-  `stacking`, `sync`, `project`, `generic` (the union in
+  `stacking`, `sync`, `project`, `import`, `generic` (the union in
   `src/contexts/NotificationContext.tsx`). Add a kind → add it to the union
   *and* the icon map.
 - **Backend events → notifications**: don't add a listener in

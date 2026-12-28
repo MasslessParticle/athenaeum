@@ -18,6 +18,7 @@ import Settings from './pages/Settings';
 import About from './pages/About';
 import ExcludedFrames from './pages/ExcludedFrames';
 import Transfers from './pages/Transfers';
+import Import from './pages/Import';
 
 function App() {
   if (!isTauri) {
@@ -75,6 +76,7 @@ function AppContent() {
         <Route path="/" element={<Layout />}>
           <Route index element={<Navigate to="/files" replace />} />
           <Route path="files" element={<FileManager />} />
+          <Route path="import" element={<Import />} />
           <Route path="calendar" element={<ShootCalendar />} />
           <Route path="objects" element={<Objects />} />
           <Route path="objects/:id" element={<FrameSetDetail />} />

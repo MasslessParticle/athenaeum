@@ -5,6 +5,7 @@ import { openUrl } from '../api/desktop';
 import { isTauri } from '../utils/platform';
 import { RefreshCw, Download, CheckCircle2, AlertCircle, Info, ExternalLink } from 'lucide-react';
 import { useUpdates } from '../contexts/UpdatesContext';
+import { UPDATES_ENABLED, UPDATES_OFF } from '../types/fork';
 
 interface Dependency {
   name: string;
@@ -64,12 +65,15 @@ function UpdateSection() {
       <h2 className="text-sm font-semibold uppercase tracking-wider text-accent">Updates</h2>
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span className="text-content-secondary">Athenaeum v{__APP_VERSION__}</span>
-        <button onClick={() => void runCheck()} disabled={checking} className="flex items-center gap-2 px-3 py-1.5 bg-accent hover:bg-accent-hover rounded-lg transition disabled:opacity-50 text-sm">
-          <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
-          {checking ? 'Checking…' : 'Check for updates'}
-        </button>
+        {UPDATES_ENABLED && (
+          <button onClick={() => void runCheck()} disabled={checking} className="flex items-center gap-2 px-3 py-1.5 bg-accent hover:bg-accent-hover rounded-lg transition disabled:opacity-50 text-sm">
+            <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
+            {checking ? 'Checking…' : 'Check for updates'}
+          </button>
+        )}
         <button onClick={() => void openReleaseNotes()} className="text-accent hover:underline">View release notes</button>
       </div>
+      {!UPDATES_ENABLED && <p className="text-sm text-content-muted">{UPDATES_OFF}</p>}
       {checkError && (
         <div className="flex items-start gap-2 p-3 bg-error/10 border border-error/40 rounded-lg text-sm text-error">
           <AlertCircle size={15} className="flex-shrink-0 mt-0.5" />{checkError}

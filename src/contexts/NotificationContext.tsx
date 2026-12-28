@@ -49,6 +49,7 @@ export type NotificationKind =
   | 'stacking'
   | 'sync'
   | 'project'
+  | 'import'
   | 'generic';
 
 /** Short-lived toast shown bottom-right. */

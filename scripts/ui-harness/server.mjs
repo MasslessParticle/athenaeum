@@ -1,11 +1,13 @@
 // Dev-only mock of the web API for the UI harness: POST /api/<command> from
-// fixtures.mjs, an idle SSE channel, CORS for the Vite origin. An unknown
+// fixtures.mjs, an SSE channel (idle unless a scenario sends events), CORS for the Vite origin. An unknown
 // command is logged once and answered with [] (list_*) or null.
 import http from 'node:http';
 import { buildFixtures } from './fixtures.mjs';
 
 const scenario = process.env.HARNESS_SCENARIO || 'default';
-const { handlers } = buildFixtures(scenario);
+const listeners = new Set();
+const emit = (event, payload) => { for (const res of listeners) res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`); };
+const { handlers } = buildFixtures(scenario, emit);
 const unknown = new Set();
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, X-API-Key', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS' };
 
@@ -16,7 +18,8 @@ http.createServer((req, res) => {
     res.writeHead(200, { ...CORS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write(': harness\n\n');
     const t = setInterval(() => res.write(': ping\n\n'), 15000);
-    req.on('close', () => clearInterval(t));
+    listeners.add(res);
+    req.on('close', () => { clearInterval(t); listeners.delete(res); });
     return;
   }
   const cmd = url.pathname.replace(/^\/api\//, '');
@@ -38,6 +41,7 @@ http.createServer((req, res) => {
       if (!unknown.has(cmd)) { unknown.add(cmd); console.log(`[harness] unknown command ${cmd} ${body}`); }
       out = /^list_/.test(cmd) ? [] : null;
     }
+    if (Buffer.isBuffer(out)) { res.writeHead(200, { ...CORS, 'Content-Type': 'image/jpeg' }); res.end(out); return; }
     res.writeHead(200, { ...CORS, 'Content-Type': 'application/json' });
     res.end(JSON.stringify(out ?? null));
   });

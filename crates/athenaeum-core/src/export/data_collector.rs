@@ -2440,7 +2440,7 @@ fn estimate_total_size(conn: &Connection, export_data: &ExportData, total_files:
 }
 
 /// Format bytes to human-readable string
-fn format_bytes_human(bytes: u64) -> String {
+pub(crate) fn format_bytes_human(bytes: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = KB * 1024;
     const GB: u64 = MB * 1024;
